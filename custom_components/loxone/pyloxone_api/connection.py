@@ -58,8 +58,20 @@ warnings.filterwarnings(
 )
 
 
+# Official documentation: without authentication "within the first few seconds" the Miniserver
+# answers with code 420 and closes the socket. An older one is replaced before the handshake.
+MAX_UNAUTHENTICATED_AGE = 2.0
+
+
 def time_elapsed_in_seconds():
     return int(round(time.time()))
+
+
+def _loggable(command: str) -> str:
+    """The command without the hash or user name it may carry."""
+    if command.startswith("jdev/sps/io/"):
+        return command
+    return "/".join(command.split("/")[: 3 if command.startswith("jdev/") else 1])
 
 
 @dataclass
@@ -105,6 +117,7 @@ class LoxoneBaseConnection:
         self.port = port
         self.timeout = None if timeout == 0 else timeout
         self.connection: wslib.ClientConnection | None = None
+        self._connected_at = 0.0
         self._pending_task = []
         self._closed = False
         self._key_update_event: Optional[asyncio.Event] = None
@@ -245,7 +258,7 @@ class LoxoneBaseConnection:
         some commands (to do with tokens) still seem to need it.
 
         """
-        _LOGGER.debug(f"Send text command: {command}")
+        _LOGGER.debug(f"Send text command: {_loggable(command)}")
         if encrypted:
             if self._new_salt_needed():
                 old_salt = self._salt
@@ -270,7 +283,7 @@ class LoxoneBaseConnection:
                 "Connection closed normally while sending command"
             )
         except Exception as e:
-            _LOGGER.error("Error while sending...", e)
+            _LOGGER.error("Error while sending: %r", e)
             raise e
 
     def _decrypt(self, command: str) -> bytes:
@@ -455,8 +468,16 @@ class LoxoneConnection(LoxoneBaseConnection):
             _LOGGER.debug("No existing connection found. Opening a new connection.")
             self.connection = await self.open()
             # raise exceptions.ConnectionFailure("Connection already exists")
-        else:
+        elif (
+            self.is_connected
+            and time.monotonic() - self._connected_at < MAX_UNAUTHENTICATED_AGE
+        ):
             _LOGGER.debug("Using existing connection.")
+        else:
+            # One try: if it fails, the listener ends and the integration reloads.
+            _LOGGER.debug("Replacing the connection opened before a longer setup.")
+            await self.connection.close()
+            self.connection = await self._connect_websocket()
 
         # Clear shutdown event when starting
         self._shutdown_event.clear()
@@ -817,8 +838,8 @@ class LoxoneConnection(LoxoneBaseConnection):
         # bewusst max_tries=1 uebergeben: Faellt der Miniserver aus, scheitert der
         # Aufbau SOFORT statt RECONNECT_TRIES(=100)x mit je RECONNECT_DELAY Pause zu
         # blockieren (~8 min+). HA retryt dann selbst ueber ConfigEntryNotReady im
-        # Hintergrund -> HA startet auch OHNE Miniserver zuegig. Die Laufzeit-
-        # Reconnection (start_listening) nutzt weiter den Default.
+        # Hintergrund -> HA startet auch OHNE Miniserver zuegig. start_listening ohne
+        # vorheriges open() nutzt weiter den Default.
         #
         # probe_timeout begrenzt zusaetzlich NUR den Erreichbarkeits-Probe
         # (CMD_GET_API_KEY). Ohne ihn wartet ein fehlender Miniserver die vollen
@@ -1043,7 +1064,10 @@ class LoxoneConnection(LoxoneBaseConnection):
             _LOGGER.error(f"Failed to generate initial salt: {e}")
             raise
 
-        # Establish websocket connection
+        return await self._connect_websocket()
+
+    async def _connect_websocket(self) -> LoxoneClientConnection:
+        """Establish the websocket connection with the session key of open()."""
         self._diagnostic_step("websocket_connect")
         try:
             params = {"url": self.url}
@@ -1078,6 +1102,7 @@ class LoxoneConnection(LoxoneBaseConnection):
                     f"Unexpected error connecting to websocket: {e}"
                 ) from e
 
+            self._connected_at = time.monotonic()
             _LOGGER.debug(f"Websocket connection established to {base_url}")
             return connection
 
@@ -1189,7 +1214,7 @@ class LoxoneConnection(LoxoneBaseConnection):
 
         try:
             command = f"{CMD_GET_VISUAL_PASSWD}{self.username}"
-            _LOGGER.debug(f"Call send_secured__websocket_command: {command}")
+            _LOGGER.debug(f"Call send_secured__websocket_command: {device_uuid}")
 
             try:
                 # Request first: if the message queue is full, no command waits for a reply.
@@ -1425,7 +1450,7 @@ class LoxoneConnection(LoxoneBaseConnection):
 
             # Handle token refresh
             elif isinstance(mess_obj, TextMessage) and (
-                "refreshjwt" in mess_obj.message or "refresh" in mess_obj.message
+                "refreshjwt" in mess_obj.message or "refreshtoken" in mess_obj.message
             ):
                 _LOGGER.debug(f"Got token refresh response")
                 try:
@@ -1436,35 +1461,34 @@ class LoxoneConnection(LoxoneBaseConnection):
                     token = value_dict.get("token")
                     valid_until = value_dict.get("validUntil")
 
-                    if not token:
-                        raise ValueError("Received empty token in refresh")
-                    if valid_until is None:
-                        raise ValueError("Missing validUntil in refresh")
+                    # refreshtoken (firmware before 10.2) extends the old token and returns none
+                    if (
+                        mess_obj.code != 200
+                        or not valid_until
+                        or not (token or "refreshtoken" in mess_obj.message)
+                    ):
+                        # Log in again: retrying with the same token would be refused again
+                        self.authentication_state = "rejected"
+                        _LOGGER.error(f"Token refresh failed (code {mess_obj.code})")
+                        self.reset_token()
+                        self._reconnect_event.set()
+                    else:
+                        if token:
+                            self._token.token = token
+                        self._token.valid_until = valid_until
 
-                    self._token.token = token
-                    self._token.valid_until = valid_until
+                        if "unsecurePass" in value_dict:
+                            self._token.unsecure_password = value_dict.get(
+                                "unsecurePass", False
+                            )
 
-                    if "unsecurePass" in value_dict:
-                        self._token.unsecure_password = value_dict.get(
-                            "unsecurePass", False
+                        _LOGGER.debug(
+                            f"Token refreshed successfully, valid until: {valid_until}"
                         )
 
-                    _LOGGER.debug(
-                        f"Token refreshed successfully, valid until: {valid_until}"
-                    )
-
-                except KeyError as e:
-                    _LOGGER.error(
-                        f"Missing key in token refresh response: {e}. "
-                        f"Response: {mess_obj.value_as_dict}, "
-                        f"Message type: {type(mess_obj)}, "
-                        f"Message: {getattr(mess_obj, 'message', 'N/A')}"
-                    )
                 except Exception as e:
-                    _LOGGER.error(
-                        f"Unexpected error processing token refresh: {e}. "
-                        f"Response: {getattr(mess_obj, 'value_as_dict', 'N/A')}"
-                    )
+                    # No payload in the log: replies carry tokens and hashes
+                    _LOGGER.error(f"Unexpected error processing token refresh: {e}")
             # Handle binary file
             elif isinstance(mess_obj, BinaryFile):
                 pass

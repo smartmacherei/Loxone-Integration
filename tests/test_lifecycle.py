@@ -42,7 +42,7 @@ async def finish():
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), KeyError("value"), ValueError("frame"),
-                                   websockets.exceptions.ConnectionClosedError(None, None)])
+                                   TypeError("send() takes 2 positional arguments")])
 def test_unexpected_listener_error_reloads_instead_of_freezing(error):
     # Issue #17: an error outside the four known classes left every entity frozen.
     assert ended(fail(error)) == ([1.0], [])
@@ -50,8 +50,10 @@ def test_unexpected_listener_error_reloads_instead_of_freezing(error):
 
 def test_known_connection_losses_reload_after_one_second():
     for error in (errors.LoxoneConnectionError("lost"), errors.LoxoneOutOfServiceException(),
-                  errors.LoxoneConnectionClosedOk(), websockets.exceptions.ConnectionClosedOK(None, None)):
-        assert ended(fail(error)) == ([1.0], [])
+                  errors.LoxoneConnectionClosedOk(), websockets.exceptions.ConnectionClosedOK(None, None),
+                  websockets.exceptions.ConnectionClosedError(None, None)):
+        hass = NS(data={})
+        assert [ended(fail(error), hass) for _ in range(3)] == [([1.0], [])] * 3
 
 
 def test_unload_cancel_and_regular_close_do_not_reload():
@@ -59,8 +61,16 @@ def test_unload_cancel_and_regular_close_do_not_reload():
     assert ended(finish()) == ([], [])
 
 
-def test_token_retry_delay_doubles_up_to_five_minutes():
-    assert [lifecycle.token_retry_delay(n) for n in range(1, 12)] == [
+def test_unexpected_errors_back_off_until_a_connection_is_accepted():
+    # An error that returns on every attempt caused 15 complete setups in 15 seconds.
+    hass = NS(data={})
+    assert [ended(fail(TypeError("send")), hass)[0] for _ in range(4)] == [[1], [2], [4], [8]]
+    lifecycle.token_accepted(hass, "entry", NS(authentication_state="accepted"))
+    assert ended(fail(TypeError("send")), hass) == ([1], [])
+
+
+def test_retry_delay_doubles_up_to_five_minutes():
+    assert [lifecycle.retry_delay(n) for n in range(1, 12)] == [
         1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]
 
 

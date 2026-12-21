@@ -110,6 +110,7 @@ async def async_cleanup_registry(hass, entry, program, app):
     """Run after platform setup, using an independently validated current ZIP."""
     if not program:
         return
+    from functools import partial
     import attr
     from homeassistant.helpers import device_registry as dr, entity_registry as er
     from .registry_compat import registry_entries
@@ -117,7 +118,7 @@ async def async_cleanup_registry(hass, entry, program, app):
     from .udp_program import digest, unpack
 
     try:
-        known = inventory(program, app)
+        known = await hass.async_add_executor_job(inventory, program, app)
         devices, entities = dr.async_get(hass), er.async_get(hass)
 
         def snapshot():
@@ -137,13 +138,13 @@ async def async_cleanup_registry(hass, entry, program, app):
         client = ProgramClient(o["host"], o["port"], o["username"], o["password"])
         _, raw = await hass.async_add_executor_job(client.current)
         # Read only, so no beta option is needed: a Gateway/Client archive gives the full project.
-        _, verified = unpack(raw, gateway=True)
+        _, verified = await hass.async_add_executor_job(partial(unpack, raw, gateway=True))
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             structure = json.loads(archive.read("LoxAPP3.json"))
         if (verified != program or structure.get("msInfo", {}).get("serialNr") != app["msInfo"]["serialNr"]):
             _LOGGER.debug("Loxone registry cleanup deferred: the archive is not the loaded program of this Miniserver")
             return  # A newer upload will be handled by the next setup.
-        known.update(inventory(verified, structure))
+        known.update(await hass.async_add_executor_job(inventory, verified, structure))
         proposed = plan()
         if not any(proposed):
             return

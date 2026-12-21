@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.discovery import async_load_platform
@@ -543,6 +544,22 @@ def _call_target(hass, data):
     return entity_uuid, coordinators
 
 
+def _assign_area(hass, entity_id, area_id):
+    """Set the area of an entity, or of its device if HA allows the entity none of its own."""
+    entities, devices = er.async_get(hass), dr.async_get(hass)
+    try:
+        entities.async_update_entity(entity_id, area_id=area_id)
+    except ValueError:
+        # Since HA 2026.11 an entity without a name of its own follows its device.
+        entity = entities.async_get(entity_id)
+        device = entity.device_id and devices.async_get(entity.device_id)
+        if not device:
+            raise
+        owners = {device.config_entry_id} if hasattr(device, "config_entry_id") else set(device.config_entries)
+        if device.area_id is None and owners == {entity.config_entry_id}:
+            devices.async_update_device(device.id, area_id=area_id)
+
+
 def _async_setup_commands(hass):
     """Command services and listeners exist once for all Miniservers, for the whole HA run.
 
@@ -588,8 +605,11 @@ def _async_setup_commands(hass):
                     if area and entry.area_id is None:
                         lox_items.append((entry.entity_id, area.id))
 
-        for _ in lox_items:
-            er_registry.async_update_entity(_[0], area_id=_[1])
+        for entity_id, area_id in lox_items:
+            try:
+                _assign_area(hass, entity_id, area_id)
+            except Exception as err:  # noqa: BLE001 - one entity must not stop the others
+                _LOGGER.warning("Loxone: area of %s not set: %s", entity_id, err)
 
     async def handle_sync_areas_with_loxone(call):
         await sync_areas_with_loxone(call.data)
@@ -597,13 +617,16 @@ def _async_setup_commands(hass):
     async def handle_reload(call):
         """Handle the service call to reload the integration."""
         _LOGGER.info("Reloading Loxone integration via service call")
-        entries = hass.config_entries.async_entries(DOMAIN)
-        unloads = [
-            hass.config_entries.async_unload(entry.entry_id) for entry in entries
-        ]
-        await asyncio.gather(*unloads)
-        loads = [hass.config_entries.async_reload(entry.entry_id) for entry in entries]
-        await asyncio.gather(*loads)
+        entries = hass.config_entries.async_entries(DOMAIN, include_disabled=False)
+        # Each on its own: async_reload waits for a setup in progress, and a failure of
+        # one entry must not leave another one unloaded.
+        results = await asyncio.gather(
+            *(hass.config_entries.async_reload(entry.entry_id) for entry in entries),
+            return_exceptions=True,
+        )
+        for entry, result in zip(entries, results):
+            if isinstance(result, BaseException):
+                _LOGGER.error("Loxone entry %s could not be reloaded: %s", entry.title, result)
         _LOGGER.info("Loxone integration reload complete")
 
     async def loxone_send(event):
@@ -733,6 +756,8 @@ async def _async_setup_entry(hass, config_entry):
     )
 
     hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = coordinator
+    # A setup that fails from here on does not run async_unload_entry.
+    config_entry.async_on_unload(coordinator.api.close)
 
     # Optionsaenderungen wirken sonst erst nach einem HA-Neustart, weil die
     # Optionen nur hier gelesen werden. Bewusst NACH async_set_options
@@ -808,11 +833,17 @@ async def _async_setup_entry(hass, config_entry):
 
     from .udp_setup import mark_connection_reload
 
-    async def _reload_after_delay(delay: float = 1.0) -> None:
-        await coordinator.api.close()
+    def _mark_reload():
+        mark_connection_reload(hass, config_entry.entry_id)
+
+    async def _reload_after_delay(delay: float) -> None:
+        """Ends with the entry: an unload cancels the wait, but not the closing."""
+        await asyncio.shield(hass.async_create_task(coordinator.api.close()))
         await asyncio.sleep(delay)
-        mark_connection_reload(hass)
-        await hass.services.async_call("loxone", "reload")
+        # Not earlier: a setup still running would take the mark meant for the next load.
+        config_entry.async_on_unload(_mark_reload)
+        # Runs in its own task and waits for a setup in progress.
+        hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
     def _forget_token():
         # First we delete the invalid token then try to reload
@@ -829,11 +860,17 @@ async def _async_setup_entry(hass, config_entry):
 
     def handle_task_result(task: asyncio.Task) -> None:
         listener_ended(hass, config_entry.entry_id, task,
-                       lambda delay: hass.async_create_task(_reload_after_delay(delay)), _forget_token)
+                       lambda delay: config_entry.async_create_background_task(
+                           hass, _reload_after_delay(delay), "loxone reload after connection loss"),
+                       _forget_token)
 
     async def message_callback(message):
         """Fire message on HomeAssistant Bus."""
-        _LOGGER.debug(f"{message}")
+        if "control" in message:
+            # Replies carry tokens, hashes and the user name.
+            _LOGGER.debug("Reply with code %s", message["Code"])
+        else:
+            _LOGGER.debug(f"{message}")
         token_accepted(hass, config_entry.entry_id, coordinator.api)
         _router.receive("ws", message)
 

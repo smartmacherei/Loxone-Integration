@@ -8,6 +8,7 @@ import json
 import logging
 import struct
 import sys
+import time
 import types
 import uuid
 from pathlib import Path
@@ -15,6 +16,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from Crypto.PublicKey import RSA
+from websockets.asyncio.server import serve
 
 ROOT = Path(__file__).resolve().parents[1] / "custom_components/loxone/pyloxone_api"
 PACKAGE = "pyloxone_api_under_test"
@@ -73,6 +75,7 @@ class FakeSocket:
         self.frames = frames
         self.block = block
         self.state = NS(CLOSED=object())
+        self.protocol = NS(state=NS(name="OPEN"))
         self.sent = []
 
     async def send(self, message):
@@ -214,11 +217,198 @@ def test_rejected_token_request_ends_listening_with_token_error():
     async def run():
         conn = make()
         conn._session_key = b"session"
+        conn._connected_at = time.monotonic()
         conn.connection = FakeSocket(text_frame(ll(JWT, "", 401)), block=True)
         await asyncio.wait_for(conn.start_listening(), timeout=5)
 
     with pytest.raises(lox.LoxoneTokenError):
         asyncio.run(run())
+
+
+class Server:
+    """Real WebSocket server of the installed websockets version on 127.0.0.1."""
+
+    def __init__(self):
+        self.received, self.sockets, self.open, self.most = [], [], 0, 0
+
+    async def handle(self, socket):
+        self.sockets.append(socket)
+        self.open += 1
+        self.most = max(self.most, self.open)
+        try:
+            async for message in socket:
+                self.received.append((len(self.sockets), message))
+        finally:
+            self.open -= 1
+
+    async def connect(self, server):
+        conn = lox.LoxoneConnection("127.0.0.1", USER, "secret", port=server.sockets[0].getsockname()[1])
+        conn._session_key = b"session"
+        conn.connection = await conn._connect_websocket()
+        return conn
+
+    async def until(self, condition):
+        async with asyncio.timeout(5):
+            while not condition():
+                await asyncio.sleep(0.01)
+
+
+def test_commands_reach_a_real_websocket_server_as_text():
+    # websockets 17 accepts text= only as keyword: every send raised a TypeError.
+    async def run():
+        fake = Server()
+        async with serve(fake.handle, "127.0.0.1", 0) as server:
+            conn = await fake.connect(server)
+            await conn.connection.send("jdev/sys/keyexchange/key")
+            await conn.connection.send(b"binary as text", text=True)
+            await conn._send_text_command("keepalive")
+            await fake.until(lambda: len(fake.received) == 3)
+            await conn.close()
+            return [message for _, message in fake.received]
+
+    assert asyncio.run(run()) == ["jdev/sys/keyexchange/key", "binary as text", "keepalive"]
+
+
+@pytest.mark.parametrize("setup,sockets", [("short", 1), ("long", 2), ("closed by the Miniserver", 2)])
+def test_listening_uses_the_socket_of_the_setup_unless_it_is_too_old(setup, sockets):
+    # The Miniserver closes a socket that does not authenticate within the first few seconds.
+    async def run():
+        fake = Server()
+        async with serve(fake.handle, "127.0.0.1", 0) as server:
+            conn = await fake.connect(server)
+            if setup == "long":
+                conn._connected_at -= 60
+            elif setup != "short":
+                await fake.until(lambda: fake.sockets)
+                await fake.sockets[0].close()
+            listening = asyncio.create_task(conn.start_listening())
+            await fake.until(lambda: fake.received)
+            still_listening = not listening.done()
+            await conn.close()
+            await asyncio.gather(listening, return_exceptions=True)
+            await fake.until(lambda: not fake.open)
+            return still_listening, len(fake.sockets), fake.most, fake.received
+
+    assert asyncio.run(run()) == (True, sockets, 1, [(sockets, "jdev/sys/keyexchange/session")])
+
+
+def test_lost_miniserver_after_a_long_setup_ends_the_listener_at_once():
+    # 100 tries would keep the entry loaded for minutes without values.
+    async def run():
+        fake = Server()
+        async with serve(fake.handle, "127.0.0.1", 0) as server:
+            conn = await fake.connect(server)
+        with pytest.raises(OSError):
+            await asyncio.wait_for(conn.start_listening(), timeout=10)
+        await conn.close()
+
+    asyncio.run(run())
+
+
+REFRESH = "jdev/sys/refreshjwt/HASH/user"
+REFUSED_REFRESH = {
+    "401": ll(REFRESH, "", 401),
+    "401 with an empty object": ll(REFRESH, {}, 401),
+    "200 without token": ll(REFRESH, {"validUntil": 999999999}),
+    "200 without lifetime": ll(REFRESH, {"token": "SECRET"}),
+    "refreshtoken 401": ll("jdev/sys/refreshtoken/HASH/user", "", 401),
+}
+
+
+@pytest.mark.parametrize("reply", REFUSED_REFRESH.values(), ids=REFUSED_REFRESH.keys())
+def test_refused_token_refresh_logs_in_again(reply, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def run():
+        conn = make(token={"token": "jwt", "valid_until": 5, "hash_alg": "SHA256"})
+        conn.authentication_state = "accepted"
+        await conn._websocket_event(lox.TextMessage(reply))
+        return conn
+
+    conn = asyncio.run(run())
+    assert conn._reconnect_event.is_set()
+    assert conn.authentication_state == "rejected"
+    assert conn.get_token_dict()["token"] == ""
+    assert "SECRET" not in caplog.text and "HASH" not in caplog.text
+
+
+def test_command_reply_with_the_word_refresh_is_no_refused_token():
+    async def run():
+        conn = make(token={"token": "jwt", "valid_until": 999999999, "hash_alg": "SHA256"})
+        await conn._websocket_event(lox.TextMessage(ll("dev/sps/io/uuid/refresh", "0", 500)))
+        return conn
+
+    conn = asyncio.run(run())
+    assert not conn._reconnect_event.is_set()
+    assert conn.get_token_dict()["token"] == "jwt"
+
+
+@pytest.mark.parametrize("reply,token", [
+    (ll(REFRESH, {"token": "new", "validUntil": 999999999}), "new"),
+    # Firmware before 10.2 extends the lifetime and returns no token.
+    (ll("jdev/sys/refreshtoken/HASH/user", {"validUntil": 999999999}), "jwt"),
+], ids=["refreshjwt", "refreshtoken"])
+def test_successful_token_refresh_keeps_the_connection(reply, token):
+    async def run():
+        conn = make(token={"token": "jwt", "valid_until": 5, "hash_alg": "SHA256"})
+        await conn._websocket_event(lox.TextMessage(reply))
+        return conn
+
+    conn = asyncio.run(run())
+    assert not conn._reconnect_event.is_set()
+    assert (conn.get_token_dict()["token"], conn.get_token_dict()["valid_until"]) == (token, 999999999)
+
+
+@pytest.mark.parametrize("command,logged", [
+    ("authwithtoken/HASH/user", "authwithtoken"),
+    ("jdev/sys/getjwt/HASH/user/2/uuid/info", "jdev/sys/getjwt"),
+    ("jdev/sys/getkey2/user", "jdev/sys/getkey2"),
+    ("jdev/sps/ios/HASH/uuid/on", "jdev/sps/ios"),
+    ("jdev/sps/io/uuid/on", "jdev/sps/io/uuid/on"),
+])
+def test_sent_command_is_logged_without_hash_and_user(command, logged, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def run():
+        conn = make()
+        conn._generate_salt()
+        conn.connection = FakeSocket([])
+        await conn._send_text_command(command, encrypted=True)
+
+    asyncio.run(run())
+    assert [r.getMessage() for r in caplog.records if "Send text" in r.getMessage()] == [f"Send text command: {logged}"]
+
+
+def test_websocket_log_has_no_token_hash_and_user(caplog):
+    # refreshjwt goes out unencrypted and carries both.
+    caplog.set_level(logging.DEBUG)
+
+    async def run():
+        fake = Server()
+        async with serve(fake.handle, "127.0.0.1", 0) as server:
+            conn = await fake.connect(server)
+            await conn._send_text_command("jdev/sys/refreshjwt/c0ffee/somebody", encrypted=False)
+            await fake.until(lambda: fake.received)
+            await conn.close()
+
+    asyncio.run(run())
+    own = [r.getMessage() for r in caplog.records if "loxone" in r.name]
+    assert own and not [m for m in own if "c0ffee" in m or "somebody" in m]
+
+
+def test_failed_send_names_its_cause_in_the_log(caplog):
+    class Broken(FakeSocket):
+        async def send(self, *args, **kwargs):
+            raise OSError("cable unplugged")
+
+    async def run():
+        conn = make()
+        conn.connection = Broken([])
+        await conn._send_text_command("keepalive", encrypted=False)
+
+    with pytest.raises(OSError):
+        asyncio.run(run())
+    assert any("cable unplugged" in r.getMessage() for r in caplog.records)
 
 
 def visusalt(ok=True):

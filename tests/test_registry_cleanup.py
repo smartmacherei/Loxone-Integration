@@ -115,7 +115,9 @@ def test_async_cleanup_guards_and_removal_order(monkeypatch, tmp_path, condition
         devices.devices = DeviceCollection()
 
     er, dr = NS(async_get=lambda h: entities), NS(async_get=lambda h: devices)
+    in_executor, parsed = [False], []
     def unpack(data, gateway=False):
+        parsed.append(("unpack", in_executor[0]))
         if condition == "invalid_archive": raise ValueError("checksum")
         return "project", xml
     for name, mod in {
@@ -137,11 +139,23 @@ def test_async_cleanup_guards_and_removal_order(monkeypatch, tmp_path, condition
         if condition == "changed_registry": active.add("sensor.old")
         return original(*args)
     monkeypatch.setattr(cleanup, "write_backup", backup)
-    async def executor(fn, *args): return fn(*args)
+    parse = cleanup.inventory
+    def inventory(*args):
+        parsed.append(("inventory", in_executor[0]))
+        return parse(*args)
+    monkeypatch.setattr(cleanup, "inventory", inventory)
+    async def executor(fn, *args):
+        in_executor[0] = True
+        try:
+            return fn(*args)
+        finally:
+            in_executor[0] = False
     hass = NS(async_add_executor_job=executor, config=NS(path=lambda *parts: str(tmp_path.joinpath(*parts))),
               states=NS(async_entity_ids=lambda: active))
     entry = NS(entry_id=ENTRY, options=dict(host="host", port=80, username="user", password="private"))
     asyncio.run(cleanup.async_cleanup_registry(hass, entry, xml, app))
+    # A large program blocks the event loop for half a second and more.
+    assert parsed[:2] == [("inventory", True), ("unpack", True)] and all(inside for _, inside in parsed)
     if condition == "success":
         assert calls == [("backup",), ("entity", "sensor.old"), ("device", "device")]
     else:

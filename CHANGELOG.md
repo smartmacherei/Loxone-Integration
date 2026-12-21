@@ -4,6 +4,90 @@ Alle nennenswerten Änderungen an dieser Integration.
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [Unveröffentlicht]
+
+Fehler aus einer vollständigen Prüfung von 1.8.5. Alles offline mit Home Assistant 2026.11.2
+getestet, nichts davon an einem Miniserver.
+
+Raumzuordnung:
+
+- Behoben: Mit Bausteinparametern (seit 1.8.5b3) startete die Integration nicht mehr, wenn nach dem
+  Update ein Raum einem anderen HA-Bereich zugeordnet wurde. Bei neuen Installationen bekamen Geräte
+  mit Parametern keinen Bereich. Parameter gehören jetzt zum Raum ihres Bausteins. Eine von HA
+  abgelehnte Zuordnung steht im Log und hält die Einrichtung nicht mehr auf. Betroffene Installationen
+  werden beim nächsten Laden repariert; manuell gesetzte Bereiche bleiben. Blieb ein Gerät im falschen
+  Bereich, den Bereich einmal von Hand setzen.
+- Behoben: Der Dienst `loxone.sync_areas` brach mit HA 2026.11 bei Entitäten ohne eigenen Namen ab.
+  Jetzt setzt er dort den Bereich am Gerät, falls es noch keinen hat.
+
+HA → Loxone (Weg 3):
+
+- Behoben: Nach dem Löschen und erneuten Hinzufügen der Integration nahm die automatische Prüfung alle
+  bisherigen HA-Werte aus dem Programm. Automatische Prüfungen entfernen jetzt nichts mehr, bevor
+  der Knopf „HA-Werte ins Programm übernehmen“ einmal gedrückt wurde. Das gilt auch für bestehende
+  Installationen.
+- Behoben: Ein/Aus-Werte wurden seit 1.8.5b1 beim Start und alle 5 Minuten wiederholt, auch wenn im
+  Programm noch die Impulsbefehle aus 1.8.1 bis 1.8.4 standen; jede Wiederholung löste dort einen
+  Impuls aus. Bis eine Prüfung das Programm einmal als eingerichtet bestätigt hat, gehen sie nur bei
+  einer echten Zustandsänderung raus.
+- Behoben: Eigene digitale Befehle auf einem Schlüssel der Integration (`<schlüssel>=1` als Impuls,
+  `<schlüssel>=2` für eine Option) wurden auf analog umgestellt. Sie bleiben jetzt unverändert. Hat
+  ein Schlüssel nur solche Befehle, legt die Integration ihren analogen Befehl einmal dazu an.
+- Behoben: Schlug der Programm-Download beim Laden fehl, entfernte der Knopf die Verdrahtung der aus HA
+  gesteuerten Bausteinparameter. Sie bleibt jetzt erhalten.
+- Behoben: Wurde ein Baustein mit so einem Parameter in Loxone Config gelöscht, blieben Analogspeicher
+  und Verweise im Programm zurück. Der nächste Knopfdruck räumt sie auf.
+- Behoben: Einige Bausteinparameter zeigten `$$STRING::…$$` als Einheit, und am MediaClient waren vier
+  Lautstärken doppelt.
+
+Upload und Sicherung:
+
+- Behoben: Hatten zwei Miniserver im Verbund denselben Namen, zählte vor dem Upload nur der Zustand des
+  zuletzt gefragten. Jetzt zählt jeder.
+- Behoben: Eine abgebrochene Sicherung (Speicher voll, HA beendet) sperrte die Einrichtung für dieses
+  Programm dauerhaft. Sicherungen werden jetzt unter einem vorläufigen Namen geschrieben, beschädigte
+  neu angelegt.
+
+Verbindung:
+
+- Behoben: Ein Verbindungsverlust lud alle Miniserver-Einträge neu. War einer davon gerade in der
+  Einrichtung, blieb ein anderer dauerhaft entladen. Jetzt lädt nur der betroffene Eintrag neu, und
+  `loxone.reload` behandelt jeden Eintrag für sich.
+- Behoben: Mit `websockets` ab Version 17 schlug jedes Senden fehl, und die Integration lud etwa jede
+  Sekunde neu. Unerwartete Fehler werden außerdem mit wachsendem Abstand bis 5 Minuten wiederholt.
+- Behoben: Bei jedem Laden blieb eine WebSocket-Verbindung zum Miniserver offen.
+- Behoben: Nach einem manuellen Neuladen löste ein noch wartender Verbindungsversuch ein zweites aus.
+- Behoben: Verweigerte der Miniserver die Token-Erneuerung, wurde sie jede Sekunde wiederholt. Jetzt
+  meldet sich die Integration neu an.
+- Sicherer: Das Debug-Log enthält keine Token, Hashes und Benutzernamen aus dem WebSocket mehr.
+  Debug-Logs älterer Versionen nicht veröffentlichen.
+- Verbessert: Die Registry-Bereinigung liest das Programm nicht mehr in der Ereignisschleife von HA.
+
+Geräte:
+
+- Behoben: Alarmanlage, Tore, Fenster, Jalousien, Audiozonen, Lichtsteuerungen, Dimmer, Klimageräte und
+  der Raumregler V2 zeigten nach jedem Laden kurz einen falschen Zustand (unscharf, geschlossen, aus,
+  an). Automationen konnten darauf auslösen. Bis zum ersten Wert sind sie jetzt unbekannt oder nicht
+  verfügbar.
+- Behoben: `fan.turn_on`, `fan.turn_off` und `fan.toggle` wurden von HA abgelehnt. Drehzahl und
+  Voreinstellung aus einer Szene kommen jetzt beide an.
+- Behoben: „Einschalten“ eines laufenden Komfortschalters schaltete ihn dauerhaft ein (`on`, seit
+  1.8.5b3). Jetzt wird nichts gesendet, der Nachlauf bleibt.
+- Geändert: Schalter zeigen den Zustand, den der Miniserver meldet, nicht mehr sofort den gesendeten.
+  Entdeckte Klemmen zeigen ihn weiter sofort.
+- Behoben: `climate.set_temperature` beachtet `hvac_mode`, und nach einem Moduswechsel gilt die
+  Temperatur für den neuen Modus. Am Raumregler V2 ändert sie bei laufender manueller Übersteuerung die
+  Übersteuerung statt der Komforttemperatur.
+- Geändert: Am alten Raumregler lässt sich eine Temperatur, die relativ zur Komforttemperatur festgelegt
+  ist, nicht mehr mit einem festen Wert überschreiben; HA zeigt eine Fehlermeldung.
+- Behoben: Eine Szene mit Stimmung und Helligkeit sendet beides. Helligkeit 1 schaltet einen Dimmer nicht
+  mehr aus. Die Lautstärke wird gerundet statt abgeschnitten.
+- Behoben: Texteingaben gibt es jetzt als beschreibbare Entität (`text`); bisher wurde sie nie angelegt.
+  Der Sensor bleibt.
+- Behoben: Radiobausteine ohne „Alles aus“ bieten die Option nicht mehr an.
+- Behoben: Die Dienste für Sonnenautomatik und Beschattung überspringen Tore und Fenster in einem Bereich,
+  statt abzubrechen.
+
 ## [1.8.5] - 2026-12-21
 
 - Finale Version von 1.8.5b5, am Code keine weitere Änderung. Sie fasst die Vorabversionen

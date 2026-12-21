@@ -11,7 +11,7 @@ import asyncio
 import logging
 from typing import AsyncIterable, Iterable, NoReturn, Union
 
-from websockets import ClientConnection
+from websockets.asyncio.client import ClientConnection
 
 from .exceptions import LoxoneException, LoxoneOutOfServiceException
 from .message import (BaseMessage, MessageType, check_and_decode_if_needed,
@@ -36,7 +36,8 @@ class LoxoneClientConnection(ClientConnection):
 
     async def recv(self, decode: bool | None = False) -> str | bytes:
         result = await super().recv(decode)
-        _LOGGER.debug(f"Received: {result[:80]!r}")
+        # No payload in the log: replies carry tokens, hashes and the user name
+        _LOGGER.debug("Received: %s bytes", len(result))
         return result
 
     async def send(
@@ -44,8 +45,8 @@ class LoxoneClientConnection(ClientConnection):
         message: Data | Iterable[Data] | AsyncIterable[Data],
         text: bool | None = None,
     ) -> None:
-        _LOGGER.debug(f"Sent:{message}")
-        result = await super().send(message, text)
+        # Keyword-only since websockets 17
+        result = await super().send(message, text=text)
         return result
 
     async def recv_message(self) -> BaseMessage:
@@ -98,6 +99,6 @@ class LoxoneClientConnection(ClientConnection):
         if header.message_type == MessageType.TEXT:
             message_data = check_and_decode_if_needed(message_data)
 
-        _LOGGER.debug(f"Parsing message {message_data[:80]!r} ({header.message_type})")
+        _LOGGER.debug("Parsing message (%s, %s bytes)", header.message_type, len(message_data))
         message = parse_message(message_data, header.message_type)
         return message

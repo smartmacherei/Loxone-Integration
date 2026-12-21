@@ -89,6 +89,9 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
 
         self._stateAttribUuids = kwargs["states"]
         self._stateAttribValues = {}
+        # Requested but not reported yet; setTimer always carries both.
+        self._requested_speed: int | None = None
+        self._requested_mode: int | None = None
         self._details = kwargs["details"]
 
         self.type = "Fan"
@@ -110,7 +113,12 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
     @property
     def supported_features(self):
         """Flag supported features."""
-        return FanEntityFeature.PRESET_MODE | FanEntityFeature.SET_SPEED
+        return (
+            FanEntityFeature.PRESET_MODE
+            | FanEntityFeature.SET_SPEED
+            | FanEntityFeature.TURN_ON
+            | FanEntityFeature.TURN_OFF
+        )
 
     async def event_handler(self, event):
         # _LOGGER.debug(f"Fan Event data: {event.data}")
@@ -119,6 +127,10 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
         for key in set(self._stateAttribUuids.values()) & event.data.keys():
             self._stateAttribValues[key] = event.data[key]
             update = True
+        if self._stateAttribUuids["speed"] in event.data:
+            self._requested_speed = None
+        if self._stateAttribUuids["mode"] in event.data:
+            self._requested_mode = None
 
         if update:
             self.schedule_update_ha_state()
@@ -180,16 +192,27 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
             self._stateAttribValues[uuid] if uuid in self._stateAttribValues else None
         )
 
+    @property
+    def _speed(self) -> float:
+        """Speed requested last, else the reported one."""
+        if self._requested_speed is not None:
+            return self._requested_speed
+        return self.percentage or 0
+
     def _set_timer(self, percentage: int | None, preset_mode: str | None = None) -> None:
-        """Start a manual timer; unset values keep the current speed and mode."""
+        """Start a manual timer; unset values keep the last requested or current speed and mode."""
         if percentage is None:
-            percentage = round(self.percentage or 0)
+            percentage = round(self._speed)
         if preset_mode is None:
-            mode = self.get_state_value("mode")
+            mode = self._requested_mode
+            if mode is None:
+                mode = self.get_state_value("mode")
             if mode is None:
                 mode = next(iter(self._modes.values()))
         else:
             mode = self._modes[preset_mode]
+        self._requested_speed = percentage
+        self._requested_mode = mode
         self.hass.bus.async_fire(
             SENDDOMAIN,
             dict(
@@ -214,13 +237,14 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
     ) -> None:
         """Turn the fan on; without speed or preset back to automatic."""
         if percentage is None and preset_mode is None:
+            self._requested_speed = self._requested_mode = None
             self.hass.bus.async_fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="setTimer/0"))
             return
-        if percentage is None and not self.is_on:
+        if percentage is None and not self._speed:
             percentage = DEFAULT_FAN_SPEED_HOME
         self._set_timer(percentage, preset_mode)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the fan off."""
-        if self.is_on:
+        if self.is_on or self._speed:
             self._set_timer(0)

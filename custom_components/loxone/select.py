@@ -23,9 +23,6 @@ _LOGGER = logging.getLogger(__name__)
 
 # Loxone Radio output value representing the "all off" state.
 ALL_OFF_VALUE = 0
-# Fallback label used when a Radio block enables the "all off" entry but does
-# not provide a custom name for it.
-ALL_OFF_DEFAULT_LABEL = "All off"
 
 
 def _dedupe_label(label: str, used: set[str]) -> str:
@@ -56,7 +53,7 @@ def build_option_maps(
       * the output number of the "all off" entry, or None if not present.
 
     The "all off" entry (output number ``0``) is only included when the Radio
-    block exposes the ``allOff`` detail.
+    block names it: an empty ``allOff`` detail means the block has no such option.
     """
     outputs = details.get("outputs", {}) or {}
     used: set[str] = set()
@@ -64,9 +61,9 @@ def build_option_maps(
     num_to_opt: dict[int, str] = {}
     opt_to_num: dict[str, int] = {}
     all_off_num = None
-    if "allOff" in details:
-        label = details.get("allOff") or ALL_OFF_DEFAULT_LABEL
-        label = _dedupe_label(label, used)
+    all_off = details.get("allOff")
+    if isinstance(all_off, str) and all_off:
+        label = _dedupe_label(all_off, used)
         options.append(label)
         num_to_opt[ALL_OFF_VALUE] = label
         opt_to_num[label] = ALL_OFF_VALUE

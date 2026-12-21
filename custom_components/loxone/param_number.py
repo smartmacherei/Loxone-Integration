@@ -56,6 +56,12 @@ class BlockParameterNumber(RestoreNumber):
             control.get("type") or param["block_type"],
             get_room_name_from_room_uuid(loxconfig, control.get("room") or param["room"]))
 
+    @property
+    def device_info(self):
+        # A mapped room must not create an HA area with its Loxone name.
+        mapper = self.hass.data.get("loxone_area_mapping", {}).get(self._entry_id) if self.hass else None
+        return mapper.device_info(self.unique_id, self._attr_device_info) if mapper else self._attr_device_info
+
     async def async_added_to_hass(self):
         if self._wired:
             # HA is the source: keep the last value set here across HA restarts.

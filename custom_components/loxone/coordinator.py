@@ -67,7 +67,8 @@ class LoxoneCoordinator(DataUpdateCoordinator):
             # probe_timeout: der Erreichbarkeits-Probe gibt nach wenigen Sekunden
             # auf statt TIMEOUT=30s zu warten -> fehlender Miniserver verlaengert
             # den HA-Start kaum noch.
-            await self.api.open(
+            # Kept for start_listening; close() covers it from here on.
+            self.api.connection = await self.api.open(
                 session, max_tries=1, probe_timeout=SETUP_PROBE_TIMEOUT
             )
         except LoxoneException as e:

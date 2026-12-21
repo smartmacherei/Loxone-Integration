@@ -12,10 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 import importlib
 import importlib.util
 import inspect
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace as NS
 
 HAS_HA = importlib.util.find_spec("homeassistant") is not None
 if HAS_HA:
@@ -29,7 +31,7 @@ if HAS_HA:
 
 STATES = {name: f"00000000-0000-0000-00000000000000{index}" for index, name in enumerate(
     ("operatingMode", "activeMode", "tempTarget", "comfortTemperature", "comfortTemperatureCool",
-     "comfortTemperatureOffset", "tempActual", "prepareState"), 11)}
+     "comfortTemperatureOffset", "tempActual", "prepareState", "overrideEntries"), 11)}
 IRC_STATES = {name: f"00000000-0000-0000-00000000000000{index}" for index, name in enumerate(
     ("mode", "serviceMode", "currHeatTempIx", "currCoolTempIx", "tempTarget", "tempActual"), 31)}
 AC_STATES = {name: f"00000000-0000-0000-00000000000000{index}" for index, name in enumerate(
@@ -82,6 +84,17 @@ class RoomControllerV2ModesHATest(ClimateHATestCase):
     async def test_app_modes_show_as_the_same_hvac_mode(self):
         assert [self.shown(mode) for mode in (0, 1, 2, -1)] == [
             HVACMode.AUTO, HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
+
+    async def test_state_is_unknown_until_the_operating_mode_arrives(self):
+        # off here would look like a change to on after every restart.
+        assert self.entity.state is None
+        assert await self.sent_by(self.entity.async_turn_on) == ["setOperatingMode/0"]
+        assert await self.sent_by(self.entity.async_turn_off) == ["setOperatingMode/-1"]
+        assert await self.sent_by(self.entity.async_toggle) == ["setOperatingMode/-1"]
+        assert await self.send(HVACMode.HEAT_COOL) == ["setOperatingMode/3"]
+        assert await self.sent_by(lambda: self.entity.set_temperature(temperature=22)) == ["setManualTemperature/22"]
+        assert self.entity.state is None
+        assert self.shown(-1) == HVACMode.OFF
 
     async def test_manual_modes_show_whether_they_heat_or_cool(self):
         assert [self.shown(mode) for mode in (3, 4, 5)] == [HVACMode.HEAT_COOL, HVACMode.HEAT, HVACMode.COOL]
@@ -136,6 +149,75 @@ class RoomControllerV2ModesHATest(ClimateHATestCase):
                 await self.sent_by(lambda: self.entity.set_temperature(temperature=22))
             assert self.sent == []
 
+    async def report(self, **values):
+        await self.entity.event_handler(NS(data={STATES[name]: value for name, value in values.items()}))
+
+    async def sent_by_scene(self, hvac_mode, temperature):
+        """HA scenes call set_hvac_mode and set_temperature without waiting for the Miniserver."""
+        def scene():
+            self.entity.set_hvac_mode(hvac_mode)
+            self.entity.set_temperature(temperature=temperature)
+        return list(await self.sent_by(scene))
+
+    async def sent_with_mode(self, hvac_mode, temperature):
+        return list(await self.sent_by(
+            lambda: self.entity.set_temperature(temperature=temperature, hvac_mode=hvac_mode)))
+
+    async def test_temperature_after_a_mode_change_belongs_to_the_requested_mode(self):
+        automatic = dict(operatingMode=0, activeMode=1, comfortTemperature=21, comfortTemperatureCool=25,
+                         comfortTemperatureOffset=0, tempTarget=21)
+        manual = {**automatic, "operatingMode": 3, "activeMode": 3, "tempTarget": 18}
+        off = {**automatic, "operatingMode": -1, "activeMode": 4, "tempTarget": 6}
+        for states, hvac_mode, expected in (
+                (automatic, HVACMode.HEAT_COOL, ["setOperatingMode/3", "setManualTemperature/23"]),
+                (automatic, HVACMode.AUTO, ["setOperatingMode/0", "setComfortModeTemp/2"]),
+                (automatic, HVACMode.COOL, ["setOperatingMode/2", "setComfortModeTemp/-2"]),
+                (automatic, HVACMode.OFF, ["setOperatingMode/-1", "setComfortModeTemp/2"]),
+                (manual, HVACMode.AUTO, ["setOperatingMode/0", "setComfortModeTemp/2"]),
+                (manual, HVACMode.HEAT, ["setOperatingMode/1", "setComfortModeTemp/2"]),
+                (off, HVACMode.COOL, ["setOperatingMode/2", "setComfortModeTemp/-2"])):
+            for send in (self.sent_by_scene, self.sent_with_mode):
+                await self.report(**states)
+                assert await send(hvac_mode, 23) == expected, (states["operatingMode"], hvac_mode, send)
+
+    async def test_single_comfort_temperature_also_applies_to_cooling(self):
+        # comfortTemperature is then the comfort temperature for heating and cooling.
+        self.entity = self.create(singleComfortTemperature=True)
+        self.entity.schedule_update_ha_state = lambda *args, **kwargs: None
+        await self.report(operatingMode=-1, activeMode=4, comfortTemperature=22, comfortTemperatureCool=25,
+                          comfortTemperatureOffset=0, tempTarget=6)
+        assert await self.sent_with_mode(HVACMode.COOL, 23) == ["setOperatingMode/2", "setComfortModeTemp/1"]
+
+    async def test_reported_mode_replaces_the_requested_one(self):
+        await self.report(operatingMode=0, activeMode=1, comfortTemperature=21, tempTarget=21)
+        await self.send(HVACMode.HEAT_COOL)
+        await self.report(operatingMode=0)
+        assert await self.sent_temperature(23) == ("setComfortModeTemp", 2)
+
+    async def test_unsupported_mode_with_a_temperature_is_refused(self):
+        await self.report(operatingMode=0, activeMode=1, comfortTemperature=21, tempTarget=21)
+        with self.assertRaises(ServiceValidationError):
+            await self.sent_with_mode(HVACMode.DRY, 23)
+        assert self.sent == []
+
+    async def test_temperature_during_a_manual_override_replaces_it_until_the_same_end(self):
+        # override/{modeId}/{until}/{temp}: the comfort offset would only act after the override.
+        entries = [{"start": 565296777, "end": 565298575, "reason": 11, "level": -1, "isTimer": True},
+                   {"start": 0, "end": 0, "reason": 13, "level": 1, "isTimer": False}]
+        await self.report(operatingMode=0, activeMode=3, comfortTemperature=21, comfortTemperatureOffset=0,
+                          tempTarget=18, overrideEntries=json.dumps(entries))
+        assert await self.sent_by(lambda: self.entity.set_temperature(temperature=20)) == [
+            "override/3/565298575/20"]
+        assert await self.sent_by_scene(HVACMode.AUTO, 20) == ["setOperatingMode/0", "override/3/565298575/20"]
+
+    async def test_temperature_during_a_manual_mode_without_end_is_the_manual_temperature(self):
+        # Without an end the Miniserver ignores override/3 (PyLoxone pull request #569).
+        for entries in ("[]", json.dumps([{"start": 0, "end": 0, "reason": 11, "isTimer": False}])):
+            await self.report(operatingMode=1, activeMode=3, comfortTemperature=21, tempTarget=18,
+                              overrideEntries=entries)
+            assert await self.sent_by(lambda: self.entity.set_temperature(temperature=20)) == [
+                "setManualTemperature/20"]
+
     async def test_temperatures_reach_home_assistant(self):
         self.state(tempActual=21.5, tempTarget=22)
         attributes = self.entity.state_attributes
@@ -172,6 +254,15 @@ class RoomControllerModesHATest(ClimateHATestCase):
         assert [self.shown(mode) for mode in range(7)] == [
             HVACMode.AUTO, HVACMode.AUTO, HVACMode.AUTO, HVACMode.HEAT, HVACMode.COOL,
             HVACMode.HEAT, HVACMode.COOL]
+
+    async def test_state_is_unknown_until_the_mode_arrives(self):
+        assert self.entity.state is None
+        assert await self.sent_by(lambda: self.entity.set_temperature(temperature=22)) == []
+        assert await self.sent_by(self.entity.async_turn_on) == []
+        assert await self.sent_by(self.entity.async_turn_off) == ["service/1"]
+        assert await self.sent_by(self.entity.async_toggle) == ["service/1"]
+        assert await self.send(HVACMode.HEAT) == ["mode/3"]
+        assert self.entity.state is None
 
     async def test_heat_and_cool_select_automatic_heating_and_cooling(self):
         self.state(serviceMode=0)
@@ -219,6 +310,30 @@ class RoomControllerModesHATest(ClimateHATestCase):
             assert await self.sent_by(lambda: self.entity.set_temperature(temperature=23)) == [
                 f"settemp/{index}/23"]
 
+    async def test_mode_with_a_temperature_sets_the_temperature_of_that_mode(self):
+        for mode, hvac_mode, expected in (
+                (3, HVACMode.COOL, ["mode/4", "settemp/2/23"]),
+                (4, HVACMode.HEAT, ["mode/3", "settemp/1/23"]),
+                (2, HVACMode.AUTO, ["mode/0", "settemp/2/23"]),
+                (3, HVACMode.OFF, ["service/1", "settemp/1/23"])):
+            self.state(mode=mode, serviceMode=0, currHeatTempIx=1, currCoolTempIx=2)
+            assert await self.sent_by(lambda: self.entity.set_temperature(
+                temperature=23, hvac_mode=hvac_mode)) == expected, hvac_mode
+
+    async def test_temperature_relative_to_comfort_is_not_overwritten(self):
+        # details.temperatures of a real controller; economy (0) depends on the comfort temperature.
+        self.entity = self.create(temperatures={"0": {"isAbsolute": False}, "1": {"isAbsolute": True},
+                                                "2": {"isAbsolute": True}})
+        self.entity.schedule_update_ha_state = lambda *args, **kwargs: None
+        self.state(mode=3, currHeatTempIx=0, currCoolTempIx=2)
+        for language, text in (("en", "relative to the comfort temperature"), ("de", "relativ zur Komforttemperatur")):
+            self.hass.config.language = language
+            with self.assertRaisesRegex(ServiceValidationError, text):
+                await self.sent_by(lambda: self.entity.set_temperature(temperature=19))
+            assert self.sent == []
+        self.state(currHeatTempIx=1)
+        assert await self.sent_by(lambda: self.entity.set_temperature(temperature=22)) == ["settemp/1/22"]
+
     async def test_temperatures_reach_home_assistant(self):
         self.state(tempActual=21.5, tempTarget=22)
         attributes = self.entity.state_attributes
@@ -252,6 +367,27 @@ class AcControlHATest(ClimateHATestCase):
         self.state(status=0, mode=3)
         assert await self.sent_by(self.entity.async_turn_on) == ["on"]
         assert await self.sent_by(self.entity.async_turn_off) == ["off"]
+
+    async def test_state_is_unknown_until_the_status_arrives(self):
+        # off here would look like a change to on after every restart.
+        assert self.entity.state is None
+        self.state(status=0)
+        assert self.entity.state == HVACMode.OFF
+        self.state(status=1, mode=3)
+        assert self.entity.state == HVACMode.COOL
+
+    async def test_mode_with_a_temperature_is_set_first(self):
+        self.state(status=0, mode=2)
+        for hvac_mode, expected in ((HVACMode.COOL, ["on", "setMode/3", "setTarget/22"]),
+                                    (HVACMode.OFF, ["off", "setTarget/22"]),
+                                    (None, ["setTarget/22"])):
+            assert await self.sent_by(lambda: self.entity.set_temperature(
+                temperature=22, hvac_mode=hvac_mode)) == expected
+
+    async def test_unsupported_mode_with_a_temperature_is_refused(self):
+        with self.assertRaises(ServiceValidationError):
+            await self.sent_by(lambda: self.entity.set_temperature(temperature=22, hvac_mode=HVACMode.HEAT_COOL))
+        assert self.sent == []
 
     async def test_temperature_unit_follows_the_format(self):
         for details, expected in (({"format": "%.1f°F"}, (25, 20)), ({"format": "%.1f°C"}, (77, 68)),

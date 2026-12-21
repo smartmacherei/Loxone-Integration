@@ -71,7 +71,7 @@ async def async_setup_entry(
 class LoxoneAlarm(LoxoneEntity, AlarmControlPanelEntity):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._state = 0.0
+        self._state = None
         self._disabled_move = 0.0
         self._level = 0.0
         self._armed_delay = 0.0
@@ -221,6 +221,8 @@ class LoxoneAlarm(LoxoneEntity, AlarmControlPanelEntity):
             return AlarmControlPanelState.TRIGGERED
         if self._armed_delay or self._armed_at:
             return AlarmControlPanelState.ARMING
+        if self._state is None:
+            return None
         if self._state and self._disabled_move:
             return AlarmControlPanelState.ARMED_HOME
         if self._state:

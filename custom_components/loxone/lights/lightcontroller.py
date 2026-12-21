@@ -11,7 +11,8 @@ from homeassistant.helpers.entity import DeviceInfo
 
 from .. import LoxoneEntity
 from ..const import DOMAIN, SENDDOMAIN, STATE_OFF
-from ..helpers import get_or_create_device, hass_to_lox, lox_to_hass
+from ..helpers import get_or_create_device, lox_to_hass
+from .dimmer import dimmer_position
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,7 +30,6 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._attr_state = STATE_UNKNOWN
-        self._attr_is_on = STATE_UNKNOWN
         self._active_moods = []
         self._moodlist = []
         self._additional_moodlist = []
@@ -37,9 +37,7 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
         self._master_value = None
         self._master_value_uuid = None
         self._master_position_uuid = None
-        self._master_min_uuid = None
         self._master_max_uuid = None
-        self._master_min = STATE_UNKNOWN
         self._master_max = STATE_UNKNOWN
         self._async_add_devices = kwargs["async_add_devices"]
 
@@ -60,7 +58,6 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
             self._master_position_uuid = self._master_value.get("states", {}).get(
                 "position"
             )
-            self._master_min_uuid = self._master_value.get("states", {}).get("min")
             self._master_max_uuid = self._master_value.get("states", {}).get("max")
             self._attr_color_mode = ColorMode.BRIGHTNESS
             self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
@@ -132,12 +129,12 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
     async def async_turn_on(self, **kwargs) -> None:
         if ATTR_EFFECT in kwargs:
             await self.got_effect(**kwargs)
-        elif ATTR_BRIGHTNESS in kwargs and self._master_value_uuid:
+        if ATTR_BRIGHTNESS in kwargs and self._master_value_uuid:
             self.hass.bus.async_fire(
                 SENDDOMAIN,
                 dict(
                     uuid=self._master_value_uuid,
-                    value=round(hass_to_lox(kwargs[ATTR_BRIGHTNESS])),
+                    value=dimmer_position(kwargs[ATTR_BRIGHTNESS]),
                 ),
             )
         elif kwargs == {}:
@@ -160,10 +157,6 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
             self._attr_state = event.data[self.uuidAction]
             request_update = True
 
-        if self._master_min_uuid and self._master_min_uuid in event.data:
-            self._master_min = event.data[self._master_min_uuid]
-            request_update = True
-
         if self._master_max_uuid and self._master_max_uuid in event.data:
             self._master_max = event.data[self._master_max_uuid]
             request_update = True
@@ -183,6 +176,7 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
                 self._attr_is_on = True
             else:
                 self._attr_is_on = False
+            self._attr_available = True
             request_update = True
 
         mood_list = self._json_list(event.data, "moodList")
@@ -196,11 +190,6 @@ class LoxoneLightControllerV2(LoxoneEntity, LightEntity):
             request_update = True
 
         if request_update:
-            if not self._attr_available:
-                attr_is_on_is_not_unknown = self._attr_is_on == True or self._attr_is_on == False
-                both_master_values_are_not_unknown = self._master_min != STATE_UNKNOWN and self._master_max != STATE_UNKNOWN
-                if attr_is_on_is_not_unknown or both_master_values_are_not_unknown:
-                    self._attr_available = True
             self.async_schedule_update_ha_state()
 
     def _json_list(self, data, state):

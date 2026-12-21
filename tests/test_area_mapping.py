@@ -96,3 +96,64 @@ def test_room_lookup_uses_ids_for_controls_states_and_subcontrols():
                        "subControls": {"controller/child": {"uuidAction": "controller/child"}}},
     }})
     assert rooms == {"controller": "r1", "state-id": "r1", "controller/child": "r1"}
+
+
+PARAMETER = dict(entity("number.demo_duration", "connector"), created=1000.0, modified=1000.0)
+
+
+def test_parameter_without_a_known_room_follows_its_device():
+    # Wired by the user in Config, or the program download failed: no room, but no reason to split the device.
+    devices, entities, owned = plan([entity(), PARAMETER], device_area="office", mapping={"r1": "kitchen"},
+                                    owned={"devices": {"device": "office"}}, new=False)
+    assert devices == {"device": "kitchen"}
+    assert entities == {}
+    assert owned["devices"] == {"device": "kitchen"}
+    assert plan([PARAMETER]) == ({}, {}, {"devices": {}, "entities": {}, "overridden_devices": [], "overridden_entities": []})
+
+
+def test_own_entity_area_is_released_once_the_device_is_one_unit():
+    # 1.8.5 put named entities into the area one by one; a later manual move of the device must move them too.
+    devices, entities, owned = plan([dict(entity(), area_id="office"), dict(entity("light.manual"), area_id="kitchen")],
+                                    owned={"entities": {"light.demo": "office"}}, new=False)
+    assert devices == {"device": "office"}
+    assert entities == {"light.demo": None}
+    assert owned["entities"] == {} and owned["overridden_entities"] == []
+
+
+def heal(entities, devices, owned, mapping=None, room_areas=None):
+    return mapping_module().heal_mapping("entry", entities, devices, {"r1": "r1", "connector": "r1"},
+                                         mapping or {"r1": "kitchen"}, room_areas or {"r1": "loxone-area"}, owned)
+
+
+def device(area_id, created=1000.0, modified=1000.0):
+    return {"id": "device", "area_id": area_id, "config_entry_id": "entry", "created": created, "modified": modified}
+
+
+def test_heal_drops_overrides_no_user_can_have_made():
+    rows = [dict(entity("light.nameless"), nameless=True, created=1000.0, modified=9000.0),
+            dict(entity("light.untouched"), nameless=False, created=1000.0, modified=1000.4),
+            dict(entity("light.cleared"), nameless=False, created=1000.0, modified=9000.0),
+            dict(entity("light.moved"), area_id="office", nameless=False, created=1000.0, modified=1000.4)]
+    owned = heal(rows, [device(None)], {"overridden_entities": [r["entity_id"] for r in rows]})
+    assert owned["overridden_entities"] == ["light.cleared", "light.moved"]
+
+
+def test_heal_records_edits_which_were_made_but_not_saved():
+    stale = {"devices": {"device": "office"}, "entities": {"light.demo": "office"}}
+    healed = heal([dict(entity(), area_id="kitchen")], [device("kitchen")], stale)
+    assert healed["devices"] == {"device": "kitchen"} and healed["entities"] == {"light.demo": "kitchen"}
+    # Moved anywhere else, or recorded as an override: may be the user's choice.
+    assert heal([dict(entity(), area_id="bath")], [device("bath")], stale)["devices"] == {"device": "office"}
+    overridden = {"overridden_devices": ["device"], "overridden_entities": ["light.demo"]}
+    healed = heal([dict(entity(), area_id="kitchen")], [device("kitchen")], overridden)
+    assert healed["overridden_devices"] == ["device"] and healed["overridden_entities"] == ["light.demo"]
+
+
+def test_heal_takes_over_only_the_area_1_8_5_created_with_a_parameter_device():
+    def healed(area, parameter=PARAMETER, **stamps):
+        return heal([parameter], [device(area, **stamps)], {"devices": {"other": "x"}})["devices"]
+    assert healed("loxone-area") == {"other": "x", "device": "loxone-area"}
+    assert healed("office") == {"other": "x"}                                       # chosen by the user
+    assert healed("loxone-area", modified=9000.0) == {"other": "x"}                 # edited later
+    assert healed("loxone-area", dict(PARAMETER, created=9000.0)) == {"other": "x"}  # older than parameters
+    assert healed("loxone-area", dict(entity("light.x", "connector"), created=1000.0)) == {"other": "x"}

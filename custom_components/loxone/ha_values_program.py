@@ -35,9 +35,22 @@ def _check_for(entry):
     return entry["key"] + "=\\v"
 
 
-def _pulse(command, key):
-    """A digital command with a text the integration wrote (1.8.0 ``=\\v``, 1.8.1 to 1.8.4 ``=1``)."""
-    return command.get("Analog") != "true" and command.get("Check") in (key + "=1", key + "=\\v")
+def _carries_value(command):
+    """An analog command with the value placeholder; anything else never holds the entity's value."""
+    return command.get("Analog") == "true" and "\\v" in command.get("Check", "")
+
+
+def _own_digital(commands, key, own_id):
+    """The digital command an earlier release wrote for ``key``, else ``None``.
+
+    Its text is ``=\\v`` (1.8.0) or ``=1`` (1.8.1 to 1.8.4), but a user can write the same text for
+    a pulse of their own. Ours has our UUID. Config may have re-created it with a new one; then it
+    is ours only while no other command carries the value.
+    """
+    found = [c for c in commands if c.get("Analog") != "true" and c.get("Check") in (key + "=1", key + "=\\v")]
+    if any(c.get("U") == own_id or _carries_value(c) for c in commands):
+        return next((c for c in found if c.get("U") == own_id), None)
+    return found[0] if found else None
 
 
 def _caption(root):
@@ -60,11 +73,12 @@ def _caption(root):
     return captions[0], programs[0].get("V")
 
 
-def patch_ha_values(xml: bytes, entries, port: int = PORT) -> tuple[bytes, dict]:
+def patch_ha_values(xml: bytes, entries, port: int = PORT, remove: bool = True) -> tuple[bytes, dict]:
     """Replace the managed input only when its command set or port differs.
 
     ``entries``: ``[{"key", "title", "digital"}]``. Titles a user changed in
     Config survive a rebuild, since the same key keeps the same UUID.
+    ``remove=False`` keeps commands whose key is not in ``entries``.
     """
     root = ET.fromstring(xml)
     documents = [el for el in root.iter("C") if el.get("Type") == "Document"]
@@ -102,16 +116,22 @@ def patch_ha_values(xml: bytes, entries, port: int = PORT) -> tuple[bytes, dict]
             loose.append(command)  # recognition without a usable key: the user's own, kept as it is
     # Existing commands are found by their entity key, not by their text, and kept as they are
     # (the user may have changed title, recognition, scaling or analog in Config). Forced change:
-    # the analog flag on numbers and on the digital commands earlier releases wrote.
-    needs_flag = any(c.get("Analog") != "true" and (not e.get("digital") or _pulse(c, e["key"]))
-                     for e in wanted for c in commands.get(e["key"], []))
+    # the analog flag on the digital commands earlier releases wrote.
+    outdated = [_own_digital(commands.get(e["key"], []), e["key"], uid(e["key"])) for e in wanted]
+    outdated = [c for c in outdated if c is not None]
+    keys = {e["key"] for e in wanted}
+    unlisted = [c for key, found in commands.items() if key not in keys for c in found]
+    # A key gets our command unless one carries its value; a digital command of the user (a pulse,
+    # an option number) does not. Where the user edited ours, its UUID is taken and the edit stays.
+    taken = {c.get("U") for c in existing_commands if not (remove and c in unlisted)}
+    missing = {key for key in keys if uid(key) not in taken
+               and not any(_carries_value(c) or c in outdated for c in commands.get(key, []))}
     # A name of an earlier release is renamed; a name the user chose in Config stays until
     # the input has to be rebuilt anyway.
     needs_title = existing is not None and existing.get("Title") in LEGACY_TITLES
     if existing is not None:
-        same_set = set(commands) == {e["key"] for e in wanted}
-        if (existing.get("U") == input_id and existing.get("Port") == str(port) and same_set
-                and not needs_flag and not needs_title):
+        if (existing.get("U") == input_id and existing.get("Port") == str(port) and not missing
+                and not (remove and unlisted) and not outdated and not needs_title):
             return xml, report
     elif not wanted:
         return xml, report
@@ -136,13 +156,12 @@ def patch_ha_values(xml: bytes, entries, port: int = PORT) -> tuple[bytes, dict]
     for entry in wanted:
         key = entry["key"]
         check = _check_for(entry)
-        if key in commands:
-            for cmd in commands[key]:
-                if cmd.get("Analog") != "true" and (not entry.get("digital") or _pulse(cmd, key)):
-                    cmd.set("Analog", "true")
-                    if cmd.get("Check") == key + "=1":
-                        cmd.set("Check", check)  # an analog command needs the value placeholder
-                block.append(cmd)
+        for cmd in commands.get(key, []):
+            if cmd in outdated:
+                cmd.set("Analog", "true")
+                cmd.set("Check", check)  # an analog command needs the value placeholder
+            block.append(cmd)
+        if key not in missing:
             continue
         index += 1
         attrs = dict(Type="VirtualUdpInCmd", IName=f"{INAME}{index}", V=version, U=uid(key),
@@ -155,14 +174,14 @@ def patch_ha_values(xml: bytes, entries, port: int = PORT) -> tuple[bytes, dict]
         ET.SubElement(cmd, "Co", K="AQ", U=uid(key + "/AQ")[:19] + "00ff" + tail)
         ET.SubElement(cmd, "Co", K="Q", U=uid(key + "/Q")[:19] + "01ff" + tail)
         ET.SubElement(cmd, "Display", Type="1", Unit="<v>" if entry.get("digital") else "<v.2>", StateOnly="true")
-    if wanted:
-        for cmd in loose:
-            block.append(cmd)
+    if not remove:
+        block.extend(unlisted)
+    block.extend(loose)
     text = xml.decode("utf-8")
     if existing is not None:
         start, end = _span(text, existing.get("U"))
         text = text[:start] + text[end:]
-    if wanted:
+    if wanted or not remove:
         text = _append(text, caption.get("U"), ET.tostring(block, encoding="unicode"))
     report["ha_values_changed"] = True
     return stamp_document(text, doc_id, root), report

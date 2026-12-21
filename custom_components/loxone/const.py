@@ -23,6 +23,7 @@ LOXONE_PLATFORMS: Final[list[Platform]] = [
     Platform.NUMBER,
     Platform.BUTTON,
     Platform.SELECT,
+    Platform.TEXT,
 ]
 
 LOXONE_DEFAULT_PORT = 80
@@ -69,8 +70,6 @@ CONF_HVAC_AUTO_MODE = "hvac_auto_mode"
 
 STATE_ON = "on"
 STATE_OFF = "off"
-
-DEFAULT_AUDIO_ZONE_V2_PLAY_STATE = -1
 
 THROTTLE_KEEP_ALIVE_TIME = 60
 

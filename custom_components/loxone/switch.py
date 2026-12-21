@@ -6,6 +6,7 @@ https://github.com/JoDehli/PyLoxone
 """
 
 import logging
+from time import monotonic
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +23,9 @@ from .helpers import (add_room_and_cat_to_value_values, get_all,
 from .miniserver import get_miniserver_from_hass
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds the Miniserver gets to report the effect of a command
+REPORT_TIME = 2
 
 
 async def async_setup_platform(
@@ -93,6 +97,8 @@ class LoxoneTimedSwitch(LoxoneEntity, SwitchEntity):
         self._icon = None
         self._delay_remain = 0.0
         self._delay_time_total = 0.0
+        # State and time of the last command until the Miniserver reports
+        self._requested: tuple[bool, float] | None = None
 
         if "deactivationDelay" in self.states:
             self._deactivation_delay = self.states["deactivationDelay"]
@@ -121,19 +127,25 @@ class LoxoneTimedSwitch(LoxoneEntity, SwitchEntity):
 
     def turn_on(self, **kwargs):
         """Turn the switch on."""
-        # pulse starts the countdown from off and restarts a stairwell countdown,
-        # but turns a running comfort switch off.
-        stairway = getattr(self, "details", {}).get("isStairwayLs", False)
-        command = "pulse" if stairway or self._attr_is_on is False else "on"
+        # pulse starts the countdown from off and restarts a stairwell countdown, but turns
+        # a running comfort switch off; on would keep it on permanently.
+        command = "pulse"
+        if not getattr(self, "details", {}).get("isStairwayLs", False):
+            is_on = self._attr_is_on
+            # A second pulse before the report would switch it off again.
+            if self._requested and monotonic() - self._requested[1] < REPORT_TIME:
+                is_on = self._requested[0]
+            if is_on is True:
+                return
+            if is_on is not False:
+                command = "on"
+        self._requested = (True, monotonic())
         self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value=command))
-        self._attr_is_on = True
-        self.schedule_update_ha_state()
 
     def turn_off(self, **kwargs):
         """Turn the device off."""
+        self._requested = (False, monotonic())
         self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="off"))
-        self._attr_is_on = False
-        self.schedule_update_ha_state()
 
     async def event_handler(self, e):
         """Handle timed-switch events and update state attributes."""
@@ -148,6 +160,7 @@ class LoxoneTimedSwitch(LoxoneEntity, SwitchEntity):
             self.async_schedule_update_ha_state()
 
         if self._deactivation_delay in data:
+            self._requested = None
             # Preserve original comparison to 0.0
             self._attr_is_on = False if data[self._deactivation_delay] == 0.0 else True
             self._delay_remain = int(data[self._deactivation_delay])
@@ -219,19 +232,22 @@ class LoxoneSwitch(LoxoneEntity, SwitchEntity):
         """Return the icon to use for device if any."""
         return self._icon
 
+    def _send(self, command, is_on):
+        """Send the command; the state follows from the active event."""
+        self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value=command))
+        # The Miniserver does not stream discovered terminals; without UDP the next
+        # value only comes with a poll.
+        if getattr(self, "auto_discovered", False):
+            self._attr_is_on = is_on
+            self.schedule_update_ha_state()
+
     def turn_on(self, **kwargs):
         """Turn the switch on."""
-        if not self._attr_is_on:
-            self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="On"))
-            self._attr_is_on = True
-            self.schedule_update_ha_state()
+        self._send("On", True)
 
     def turn_off(self, **kwargs):
         """Turn the device off."""
-        if self._attr_is_on:
-            self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="Off"))
-            self._attr_is_on = False
-            self.schedule_update_ha_state()
+        self._send("Off", False)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -292,10 +308,7 @@ class LoxoneIntercomSubControl(LoxoneSwitch):
 
     def turn_on(self, **kwargs):
         """Turn the switch on."""
-        if not self._attr_is_on:
-            self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="on"))
-            self._attr_is_on = True
-            self.schedule_update_ha_state()
+        self._send("on", True)
 
     @property
     def extra_state_attributes(self):

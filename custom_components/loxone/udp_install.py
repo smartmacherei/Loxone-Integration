@@ -148,7 +148,7 @@ def _write_journal(path: Path, value: dict):
 
 
 def install(client, directory, udp_port, select, stop: threading.Event, progress=None, gateway=False, ha_values=None,
-            allow_upload=True):
+            allow_upload=True, ha_values_remove=True):
     with _LOCKS_GUARD:
         lock = _LOCKS.setdefault(directory, threading.Lock())
     if not lock.acquire(blocking=False):
@@ -156,7 +156,7 @@ def install(client, directory, udp_port, select, stop: threading.Event, progress
     trace = SetupTrace(progress)
     token = TRACE.set(trace)
     try:
-        return _install(client, directory, udp_port, select, stop, gateway, ha_values, allow_upload)
+        return _install(client, directory, udp_port, select, stop, gateway, ha_values, allow_upload, ha_values_remove)
     except Exception as error:
         data = failure(trace.step, error)
         error.udp_failure = data
@@ -184,7 +184,8 @@ def install(client, directory, udp_port, select, stop: threading.Event, progress
         lock.release()
 
 
-def _install(client, directory, udp_port, select, stop: threading.Event, gateway=False, ha_values=None, allow_upload=True):
+def _install(client, directory, udp_port, select, stop: threading.Event, gateway=False, ha_values=None, allow_upload=True,
+             ha_values_remove=True):
     """At most one activation attempt per source archive and UDP destination.
 
     A failed/uncertain activation stays blocked across HA restarts. A new program
@@ -199,7 +200,7 @@ def _install(client, directory, udp_port, select, stop: threading.Event, gateway
     mark("udp_destination")
     target = client.destination(udp_port)
     mark("program_prepare")
-    candidate, report = prepare(original, target, select(original, xml), gateway, ha_values)
+    candidate, report = prepare(original, target, select(original, xml), gateway, ha_values, ha_values_remove)
     report.update(source_sha256=digest(original), xml_sha256=digest(xml))
     if candidate == original:
         return dict(report, state="configured")
@@ -218,7 +219,10 @@ def _install(client, directory, udp_port, select, stop: threading.Event, gateway
     if gateway:
         for server in servers:
             if server["role"] == "client" and server["host"]:
-                states[server["name"] or server["host"]] = client.plc_state(server["host"], server["port"])
+                label = server["name"] or server["host"]
+                while label in states:  # equal titles must not hide each other's state
+                    label += f" ({server['host']}:{server['port']})"
+                states[label] = client.plc_state(server["host"], server["port"])
     if any(state != 5 for state in states.values()):
         return dict(report, state="upload_deferred", deferred_reason="miniserver_busy", plc_states=states)
     mark("backup_write")

@@ -166,7 +166,8 @@ Loxone-Programm, ohne in Loxone Config Objekte anzulegen:
    vom Miniserver, sichert es, legt unter den virtuellen Eingängen des Gateways (bzw. des
    einzigen Miniservers) einen virtuellen UDP-Eingang „Home Assistant - HA nach Loxone (UDP)“ (Port 55556) mit einem
    Befehl je Wert an, lädt hoch und startet neu. Ohne Knopfdruck ändert sich nichts, auch
-   wenn Labels kommen oder gehen.
+   wenn Labels kommen oder gehen. Nach dem Löschen und erneuten Hinzufügen der Integration bleiben
+   die Werte im Programm; den Knopf einmal drücken, damit HA sie wieder sendet.
 4. Ab dann geht jede Zustandsänderung als `<schlüssel>=<zahl>` raus, dazu alle Werte alle
    5 Minuten und nach jedem Programmwechsel. In Loxone Config das Projekt vom Miniserver
    laden und die Befehle aus der Peripherie auf die Seiten ziehen; Clients erreichen sie wie
@@ -191,12 +192,14 @@ Impuls, der Zustand bleibt nicht stehen.
 
 HA sendet jeden Wert bei jeder Änderung, alle 5 Minuten, beim Start und nach jedem Programmwechsel. Ein
 Wiederholen ändert am analogen Befehl nichts; nach einem Neustart des Miniservers steht der Zustand
-spätestens nach 5 Minuten wieder richtig da.
+spätestens nach 5 Minuten wieder richtig da. Ein/Aus-Werte wiederholt HA erst, wenn die automatische
+Einrichtung das Programm einmal als eingerichtet bestätigt hat; vorher könnten dort noch Impulsbefehle
+früherer Versionen stehen.
 
-Eigene Befehle bleiben erhalten: Befehle mit eigener Erkennung (auch digitale wie `<schlüssel>=0`) und
-Befehle, deren Erkennung nicht mit `<schlüssel>=` beginnt. Ein eigener digitaler Befehl `<schlüssel>=0`
-löst durch das Wiederholen jetzt alle 5 Minuten aus, solange der Zustand 0 ist; er wird nicht mehr
-gebraucht und kann weg.
+Eigene Befehle bleiben erhalten: Befehle mit eigener Erkennung (auch digitale wie `<schlüssel>=0` oder
+`<schlüssel>=1`) und Befehle, deren Erkennung nicht mit `<schlüssel>=` beginnt. Ein eigener digitaler
+Befehl löst durch das Wiederholen alle 5 Minuten aus, solange HA diesen Wert sendet. Für einen Impuls
+nur beim Wechsel in Loxone die Flanke des analogen Werts auswerten.
 
 Digitale Befehle, die frühere Versionen angelegt haben (`<schlüssel>=1` aus 1.8.1 bis 1.8.4,
 `<schlüssel>=\v` aus 1.8.0), stellt die Integration beim nächsten Laden auf analog mit

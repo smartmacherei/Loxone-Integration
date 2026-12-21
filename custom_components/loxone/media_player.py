@@ -15,7 +15,7 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from .startup_trace import tracked_platform
 from . import LoxoneEntity
-from .const import DEFAULT_AUDIO_ZONE_V2_PLAY_STATE, SENDDOMAIN
+from .const import SENDDOMAIN
 from .helpers import (add_room_and_cat_to_value_values, get_all,
                       get_or_create_device)
 from .miniserver import get_miniserver_from_hass
@@ -94,8 +94,8 @@ class LoxoneAudioZoneV2(LoxoneEntity, MediaPlayerEntity):
         self.hass = kwargs["hass"]
 
         self._attr_device_class = MediaPlayerDeviceClass.SPEAKER
-        self._state = play_state_to_media_player_state(DEFAULT_AUDIO_ZONE_V2_PLAY_STATE)
-        self._volume = 0
+        self._state = None
+        self._volume = None
 
         self.type = "AudioZoneV2"
         self._attr_device_info = get_or_create_device(
@@ -120,7 +120,7 @@ class LoxoneAudioZoneV2(LoxoneEntity, MediaPlayerEntity):
 
     # properties
     @property
-    def state(self) -> MediaPlayerState:
+    def state(self) -> MediaPlayerState | None:
         """Return the playback state."""
         return self._state
 
@@ -162,7 +162,7 @@ class LoxoneAudioZoneV2(LoxoneEntity, MediaPlayerEntity):
 
     async def async_set_volume_level(self, volume: float) -> None:
         """Send new volume_level to device."""
-        volume_int = int(volume * 100)
+        volume_int = round(volume * 100)
         self.hass.bus.async_fire(
             SENDDOMAIN, dict(uuid=self.uuidAction, value=f"volume/{volume_int}")
         )

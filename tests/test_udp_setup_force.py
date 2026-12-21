@@ -171,14 +171,13 @@ def test_busy_miniserver_notification_names_the_reason(reporting, tmp_path, lang
     assert "deferred_reason" not in setup.status and "plc_states" not in setup.status
 
 
-def test_connection_reload_mark_applies_to_every_entry_once(reporting):
-    entries = [NS(entry_id="a"), NS(entry_id="b")]
-    hass = NS(data={}, config_entries=NS(async_entries=lambda domain: entries))
-    reporting.setup.mark_connection_reload(hass)
+def test_connection_reload_mark_applies_to_the_affected_entry_once(reporting):
+    # Another entry may be disabled: nothing would consume its mark before the user enables it.
+    hass = NS(data={}, config_entries=NS(async_entries=lambda domain: [NS(entry_id="a"), NS(entry_id="b")]))
+    reporting.setup.mark_connection_reload(hass, "a")
+    assert reporting.setup.take_connection_reload(hass, "b") is False
     assert reporting.setup.take_connection_reload(hass, "a") is True
     assert reporting.setup.take_connection_reload(hass, "a") is False
-    assert reporting.setup.take_connection_reload(hass, "b") is True
-    assert reporting.setup.take_connection_reload(hass, "other") is False
 
 
 def test_upload_deferred_state_is_translated():
@@ -186,3 +185,20 @@ def test_upload_deferred_state_is_translated():
     for language in ("de", "en"):
         data = json.loads((root / (language + ".json")).read_text(encoding="utf-8"))
         assert "upload_deferred" in data["entity"]["sensor"]["udp_status"]["state"]
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_check_removes_values_only_when_allowed(reporting, tmp_path, remove):
+    setup = manager(reporting, tmp_path)
+    entries = [{"key": "sensor.pool", "title": "Pool", "digital": False}]
+    caption = b'<C Type="VirtualInCaption" V="178" U="18f7cbc0-0000-0004-ffffa13734b4be2f"/><C Type="LoggerOutCaption"'
+    setup.client.raw = archive(XML.replace(b'<C Type="LoggerOutCaption"', caption))
+    setup.ha_values = entries
+    asyncio.run(setup.check())
+    setup.client.raw = setup.client.files.pop("sps_new.zip")
+    setup.client.events.clear()
+    assert setup.ha_values_remove is False  # what a fresh manager starts with
+    setup.ha_values, setup.ha_values_remove = [], remove
+    asyncio.run(setup.check())
+    assert setup.status["state"] == ("reload_required" if remove else "configured")
+    assert bool(setup.client.events) is remove
