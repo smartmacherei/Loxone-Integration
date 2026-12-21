@@ -77,8 +77,10 @@ but not write access.
 
 ![Integration device card with the two buttons](docs/screenshots/1.7.0/integration-card-en.png)
 
-The integration's device card lives under **Settings → Devices & services → Loxone → device
-"Loxone (smartmacherei)"**. All three ways are visible there (rendering of the card in
+The integration's device card is your Miniserver's device page: **Settings → Devices & services →
+Loxone → the device named after your Miniserver** (its name in Loxone Config; "Loxone
+(smartmacherei)" in the picture). The "Loxone" tile in the integrations overview does not show the
+card yet, only the device page does. All three ways are visible there (rendering of the card in
 version 1.7.0):
 
 | Element | What it does |
