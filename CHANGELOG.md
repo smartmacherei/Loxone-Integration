@@ -28,8 +28,9 @@ HA → Loxone (Weg 3):
   Installationen.
 - Behoben: Ein/Aus-Werte wurden seit 1.8.5b1 beim Start und alle 5 Minuten wiederholt, auch wenn im
   Programm noch die Impulsbefehle aus 1.8.1 bis 1.8.4 standen; jede Wiederholung löste dort einen
-  Impuls aus. Bis eine Prüfung das Programm einmal als eingerichtet bestätigt hat, gehen sie nur bei
-  einer echten Zustandsänderung raus.
+  Impuls aus. Solange ein Wert noch so einen Befehl hat, geht er nur bei einer echten
+  Zustandsänderung raus. Konnte das Programm beim Laden nicht gelesen werden, gilt das für alle
+  Ein/Aus-Werte.
 - Behoben: Eigene digitale Befehle auf einem Schlüssel der Integration (`<schlüssel>=1` als Impuls,
   `<schlüssel>=2` für eine Option) wurden auf analog umgestellt. Sie bleiben jetzt unverändert. Hat
   ein Schlüssel nur solche Befehle, legt die Integration ihren analogen Befehl einmal dazu an.
@@ -57,6 +58,7 @@ Verbindung:
   Sekunde neu. Unerwartete Fehler werden außerdem mit wachsendem Abstand bis 5 Minuten wiederholt.
 - Behoben: Bei jedem Laden blieb eine WebSocket-Verbindung zum Miniserver offen.
 - Behoben: Nach einem manuellen Neuladen löste ein noch wartender Verbindungsversuch ein zweites aus.
+  Auch das manuelle Neuladen direkt nach einem Verbindungsverlust lädt kein Programm hoch.
 - Behoben: Verweigerte der Miniserver die Token-Erneuerung, wurde sie jede Sekunde wiederholt. Jetzt
   meldet sich die Integration neu an.
 - Sicherer: Das Debug-Log enthält keine Token, Hashes und Benutzernamen aus dem WebSocket mehr.
@@ -75,8 +77,8 @@ Geräte:
   1.8.5b3). Jetzt wird nichts gesendet, der Nachlauf bleibt.
 - Geändert: Schalter zeigen den Zustand, den der Miniserver meldet, nicht mehr sofort den gesendeten.
   Entdeckte Klemmen zeigen ihn weiter sofort.
-- Behoben: `climate.set_temperature` beachtet `hvac_mode`, und nach einem Moduswechsel gilt die
-  Temperatur für den neuen Modus. Am Raumregler V2 ändert sie bei laufender manueller Übersteuerung die
+- Behoben: `climate.set_temperature` beachtet `hvac_mode`, und direkt nach einem Moduswechsel (Szene)
+  gilt die Temperatur für den neuen Modus. Am Raumregler V2 ändert sie bei laufender manueller Übersteuerung die
   Übersteuerung statt der Komforttemperatur.
 - Geändert: Am alten Raumregler lässt sich eine Temperatur, die relativ zur Komforttemperatur festgelegt
   ist, nicht mehr mit einem festen Wert überschreiben; HA zeigt eine Fehlermeldung.

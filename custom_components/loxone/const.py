@@ -72,6 +72,7 @@ STATE_ON = "on"
 STATE_OFF = "off"
 
 THROTTLE_KEEP_ALIVE_TIME = 60
+REPORT_TIME = 2  # Seconds the Miniserver gets to report the effect of a command
 
 r"""\
 cfmt description

@@ -192,9 +192,8 @@ Impuls, der Zustand bleibt nicht stehen.
 
 HA sendet jeden Wert bei jeder Änderung, alle 5 Minuten, beim Start und nach jedem Programmwechsel. Ein
 Wiederholen ändert am analogen Befehl nichts; nach einem Neustart des Miniservers steht der Zustand
-spätestens nach 5 Minuten wieder richtig da. Ein/Aus-Werte wiederholt HA erst, wenn die automatische
-Einrichtung das Programm einmal als eingerichtet bestätigt hat; vorher könnten dort noch Impulsbefehle
-früherer Versionen stehen.
+spätestens nach 5 Minuten wieder richtig da. Hat ein Ein/Aus-Wert im Programm noch den Impulsbefehl einer
+früheren Version, sendet HA ihn bis zur Umstellung nur bei einer Zustandsänderung.
 
 Eigene Befehle bleiben erhalten: Befehle mit eigener Erkennung (auch digitale wie `<schlüssel>=0` oder
 `<schlüssel>=1`) und Befehle, deren Erkennung nicht mit `<schlüssel>=` beginnt. Ein eigener digitaler

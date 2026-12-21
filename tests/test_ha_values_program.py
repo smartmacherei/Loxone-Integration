@@ -378,16 +378,45 @@ def test_earlier_command_recreated_by_config_is_still_migrated(key, check):
     assert values.patch_ha_values(rebuilt, ENTRIES)[0] == rebuilt
 
 
-def test_key_with_only_a_command_of_the_user_gets_ours_added_once():
-    # The user detected option 2 in Loxone Config before labelling the entity in HA.
+@pytest.mark.parametrize("check", ["input_select.mode=2", "input_select.mode=1", "input_select.mode=\\v"])
+@pytest.mark.parametrize("digital", [False, True])
+@pytest.mark.parametrize("remove", [False, True])
+def test_key_with_only_a_command_of_the_user_gets_ours_added_once(check, digital, remove):
+    # The user made a pulse in Loxone Config before labelling the entity in HA.
     patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
-    own = with_command(patched, "input_select.mode=2", "Modus 2", "VUIC9", TWIN_U)
-    wish = ENTRIES + NUMBER
-    rebuilt, report = values.patch_ha_values(own, wish)
+    own = with_command(patched, check, "Mein Impuls", "VUIC9", TWIN_U)
+    wish = ENTRIES + [{**NUMBER[0], "digital": digital}]
+    rebuilt, report = values.patch_ha_values(own, wish, remove=remove)
     assert report["ha_values_changed"]
     assert command_xml(rebuilt, TWIN_U) == command_xml(own, TWIN_U)
-    assert analog(rebuilt, "input_select.mode=\\v") == "true"
-    assert values.patch_ha_values(rebuilt, wish)[0] == rebuilt
+    added = [c for c in managed(rebuilt)[0].findall("C") if c.get("Check") == "input_select.mode=\\v" and c.get("U") != TWIN_U]
+    assert [c.get("Analog") for c in added] == ["true"]
+    assert values.patch_ha_values(rebuilt, wish, remove=remove)[0] == rebuilt
+
+
+def test_pulse_keys_names_the_commands_earlier_releases_wrote():
+    assert values.pulse_keys(SINGLE) == set()
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    assert values.pulse_keys(patched) == set()
+    old = earlier(earlier(patched, "binary_sensor.tor", "binary_sensor.tor=1"), "sensor.pool", "sensor.pool=\\v")
+    assert values.pulse_keys(old) == {"binary_sensor.tor", "sensor.pool"}
+    # Pulses of the user are not ours, neither next to our command nor alone.
+    own = with_command(patched, "binary_sensor.tor=1", "Mein Impuls", "VUIC9", TWIN_U)
+    own = with_command(own, "light.flur=1", "Flur", "VUIC8", TWIN_U.replace("aaaaaaaa", "bbbbbbbb"))
+    assert values.pulse_keys(own) == set()
+    # The input is found by its title or short name too, once Config gave everything new UUIDs.
+    block = managed(old)[0]
+    recreated = old
+    for el in block.iter():
+        if el.get("U"):
+            recreated = recreated.replace(el.get("U").encode(), el.get("U")[:8].encode() + b"-dead-beef-" + el.get("U")[-16:].encode())
+    for renamed in (recreated, recreated.replace(values.TITLE.encode(), b"Werte aus HA"),
+                    recreated.replace(values.TITLE.encode(), b"HA Werte").replace(b'IName="HAV"', b'IName="VUI3"')):
+        assert values.pulse_keys(renamed) == {"binary_sensor.tor", "sensor.pool"}
+    # An input without commands is still ours.
+    assert values.pulse_keys(b'<C Type="Document" U="18f7cbc0-0000-0000-ffffa13734b4be2f">'
+                             b'<C Type="VirtualUdpIn" IName="HAV"/></C>') == set()
+    assert values.pulse_keys(PART_CL) == set()
 
 
 @pytest.mark.parametrize("check", ["Tor ein", "binary_sensor.anderes=\\v"])

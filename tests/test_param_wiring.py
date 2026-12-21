@@ -227,8 +227,9 @@ def test_deleted_block_leaves_no_orphans():
     cleaned, _ = patch(deleted, [])
     assert not our_objects(cleaned) and b"VirtualUdpIn" not in cleaned
     assert patch(cleaned, [])[0] == cleaned
-    # References without their memory are found as well.
-    assert not our_objects(patch(without(deleted, "AMemory"), [])[0])
+    # Without the memory nothing proves that the references are ours: they stay.
+    alone = without(deleted, "AMemory")
+    assert len(our_objects(alone)) == 2 and wiring.patch_parameter_wiring(alone, [])[0] == alone
     # A check that may not remove, or one whose list still holds the parameter, leaves them.
     assert wiring.patch_parameter_wiring(deleted, [], remove=False)[0] == deleted
     assert patch(deleted, [ENTRY])[0] == deleted
@@ -265,6 +266,29 @@ def test_deleted_block_cleanup_touches_only_unused_objects_of_ours():
             '<Co K="AQ" U="18f7cbc0-0000-5042-04ffa13734b4be2f"/></C>').encode()
     copied = SINGLE.replace(b'Title="Customer logic">', b'Title="Customer logic">' + copy, 1)
     assert copied != SINGLE and wiring.patch_parameter_wiring(copied, [])[0] == copied
+
+
+def test_unwired_references_config_numbered_itself_are_never_removed():
+    # Config gives a reference connector UUIDs with a tail of its own, and by chance the
+    # third group starts with a 5 like in our uuid5 values.
+    def ref(n, tail):
+        connectors = "".join(f'<Co K="{k}" U="18f7cbc0-0{n}0{i}-5a7c-{i:02d}ff{tail}"/>' for i, k in enumerate(("AI", "I", "AQ", "Q")))
+        return (f'<C Type="InputRef" V="178" U="18f7cbc0-0{n}09-5a7c-ffffa13734b4be2f" Title="Fenster" '
+                f'Ref="{BLOCK}" Analog="true">{connectors}</C>')
+
+    def on_page(content):
+        changed = SINGLE.replace(b'Title="Customer logic">', b'Title="Customer logic">' + content.encode(), 1)
+        assert changed != SINGLE
+        return changed
+    unwired = on_page(ref(1, "9d3f61c02b7e") + ref(2, "4b18ee7052aa"))
+    assert wiring.patch_parameter_wiring(unwired, [])[0] == unwired
+    # Not even next to a memory with our title that something else feeds.
+    memory = (f'<C Type="AMemory" V="178" U="18f7cbc0-0309-5a7c-ffffa13734b4be2f" Title="{wiring.TITLE}">'
+              f'<Co K="Input" U="18f7cbc0-0300-5a7c-00ff9d3f61c02b7e"><In Input="{TIME_END}"/></Co>'
+              '<Co K="Trigger" U="18f7cbc0-0301-5a7c-01ff9d3f61c02b7e"/>'
+              '<Co K="AQ" U="18f7cbc0-0304-5a7c-04ff9d3f61c02b7e"/></C>')
+    fed_elsewhere = on_page(ref(1, "9d3f61c02b7e") + memory)
+    assert wiring.patch_parameter_wiring(fed_elsewhere, [])[0] == fed_elsewhere
 
 
 def test_digital_twin_of_the_user_does_not_take_over_the_wiring():

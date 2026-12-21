@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from time import monotonic
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -14,7 +15,7 @@ from voluptuous import Any, Optional
 
 from .startup_trace import tracked_platform
 from . import LoxoneEntity
-from .const import SENDDOMAIN
+from .const import REPORT_TIME, SENDDOMAIN
 from .helpers import (add_room_and_cat_to_value_values, get_all,
                       get_or_create_device)
 from .miniserver import get_miniserver_from_hass
@@ -89,7 +90,8 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
 
         self._stateAttribUuids = kwargs["states"]
         self._stateAttribValues = {}
-        # Requested but not reported yet; setTimer always carries both.
+        # Requested but not reported yet, for REPORT_TIME; setTimer always carries both.
+        self._requested_at = 0.0
         self._requested_speed: int | None = None
         self._requested_mode: int | None = None
         self._details = kwargs["details"]
@@ -192,15 +194,22 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
             self._stateAttribValues[uuid] if uuid in self._stateAttribValues else None
         )
 
+    def _drop_expired_request(self) -> None:
+        """Forget a request the Miniserver did not adopt, e.g. while the stop input is on."""
+        if monotonic() - self._requested_at >= REPORT_TIME:
+            self._requested_speed = self._requested_mode = None
+
     @property
     def _speed(self) -> float:
         """Speed requested last, else the reported one."""
+        self._drop_expired_request()
         if self._requested_speed is not None:
             return self._requested_speed
         return self.percentage or 0
 
     def _set_timer(self, percentage: int | None, preset_mode: str | None = None) -> None:
         """Start a manual timer; unset values keep the last requested or current speed and mode."""
+        self._drop_expired_request()
         if percentage is None:
             percentage = round(self._speed)
         if preset_mode is None:
@@ -213,6 +222,7 @@ class LoxoneVentilation(LoxoneEntity, FanEntity):
             mode = self._modes[preset_mode]
         self._requested_speed = percentage
         self._requested_mode = mode
+        self._requested_at = monotonic()
         self.hass.bus.async_fire(
             SENDDOMAIN,
             dict(

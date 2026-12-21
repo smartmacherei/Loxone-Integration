@@ -17,15 +17,12 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from .startup_trace import tracked_platform
 from . import LoxoneEntity
-from .const import SENDDOMAIN
+from .const import REPORT_TIME, SENDDOMAIN
 from .helpers import (add_room_and_cat_to_value_values, get_all,
                       get_or_create_device)
 from .miniserver import get_miniserver_from_hass
 
 _LOGGER = logging.getLogger(__name__)
-
-# Seconds the Miniserver gets to report the effect of a command
-REPORT_TIME = 2
 
 
 async def async_setup_platform(

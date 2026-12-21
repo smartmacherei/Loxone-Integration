@@ -421,8 +421,21 @@ class ReloadHATest(RealSetup):
         await self.hass.config_entries.async_reload(entry.entry_id)
         await asyncio.sleep(2.3)
         self.assertEqual(self.loads, ["a", "a"])
-        self.assertEqual(self.marks, [("a", False), ("a", False)])
+        # The client distribution can still be running: this load must not upload either.
+        self.assertEqual(self.marks, [("a", False), ("a", True)])
         self.assertFalse(self.apis["a"].closed)
+
+    async def test_manual_reload_while_the_miniserver_restarts_keeps_the_mark_for_the_retry(self):
+        entry = self.add("a")
+        await self.setup_entry(entry)
+        self.down.add("a")
+        self.apis["a"].lost.set_exception(LoxoneConnectionError("lost"))
+        await self.until(lambda: self.apis["a"].closed)
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        self.assertIs(entry.state, ConfigEntryState.SETUP_RETRY)
+        self.down.clear()
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        self.assertEqual(self.marks, [("a", False), ("a", True)])
 
     async def test_reload_service_continues_after_a_failure_and_skips_disabled_entries(self):
         a, b, disabled = self.add("a"), self.add("b"), self.add("disabled")

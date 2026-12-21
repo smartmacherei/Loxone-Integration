@@ -65,9 +65,9 @@ class Socket:
         self.sent.append(data.decode())
 
 
-def sender(entries, current=None, configured=True):
+def sender(entries, current=None, pulses=()):
     states = current or {}
-    send = values.HaValuesSender(NS(states=NS(get=states.get)), entries, "ms.invalid", 55556, configured=configured)
+    send = values.HaValuesSender(NS(states=NS(get=states.get)), entries, "ms.invalid", 55556, may_pulse=lambda key: key in pulses)
     send.socket = Socket()
     send.address = ("192.0.2.1", 55556)  # resolved at start
     return send
@@ -107,25 +107,26 @@ def test_resend_after_start_timer_or_program_change_includes_digital_values():
     assert send.socket.sent == ["input_boolean.klingel=1", "sensor.pool=23.5"]
 
 
-def test_digital_value_is_sent_only_on_a_real_change_until_the_program_is_confirmed():
+def test_digital_value_is_sent_only_on_a_real_change_while_the_program_has_a_pulse_for_it():
     # Programs from 1.8.1 to 1.8.4 fire a pulse per datagram: a repeat would ring the bell again.
     on, off = state("on"), state("off")
-    current = {"input_boolean.klingel": on, "sensor.pool": state("23.5")}
-    send = sender([DIGITAL, ANALOG], current, configured=False)
+    held = {**DIGITAL, "key": "light.x", "entity_id": "light.x"}
+    current = {"input_boolean.klingel": on, "sensor.pool": state("23.5"), "light.x": on}
+    send = sender([DIGITAL, ANALOG, held], current, pulses={"input_boolean.klingel"})
     send.send_all()                                                                # start and 5 minute repeat
     send._changed(event("input_boolean.klingel", state("unavailable"), on))        # restart
     send._changed(event("input_boolean.klingel", None, on))
     send._changed(event("input_boolean.klingel", state("on", brightness=5), on))   # attribute only
-    assert send.socket.sent == ["sensor.pool=23.5"]
+    assert send.socket.sent == ["sensor.pool=23.5", "light.x=1"]
     send._changed(event("input_boolean.klingel", off, on))
     current["input_boolean.klingel"] = off
     send._changed(event("input_boolean.klingel", on, off))
-    assert send.socket.sent[1:] == ["input_boolean.klingel=1", "input_boolean.klingel=0"]
+    assert send.socket.sent[2:] == ["input_boolean.klingel=1", "input_boolean.klingel=0"]
 
 
-@pytest.mark.parametrize("configured", [True, False])
-def test_analog_values_still_follow_every_change_including_attributes(configured):
-    send = sender([ANALOG], {"sensor.pool": state("23.5")}, configured)
+@pytest.mark.parametrize("pulses", [(), {"sensor.pool"}])
+def test_analog_values_still_follow_every_change_including_attributes(pulses):
+    send = sender([ANALOG], {"sensor.pool": state("23.5")}, pulses)
     send._changed(event("sensor.pool", state("23.5", unit="C"), state("23.5")))
     assert send.socket.sent == ["sensor.pool=23.5"]
 

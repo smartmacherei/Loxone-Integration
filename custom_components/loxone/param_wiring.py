@@ -76,10 +76,11 @@ def _remove(text, i, present) -> str:
 
 
 def _created_tail(el, doc_id: str) -> str | None:
-    """What all connector UUIDs of one parameter's objects end in, ``None`` for a foreign object.
+    """What all connector UUIDs of one parameter's objects end in, ``None`` if ``el`` is not one.
 
     Our UUIDs are uuid5 values (see block_parameters.ids) whose tail comes from the parameter.
-    Config numbers the connectors of its own objects with the tail of the Document.
+    Config also gives objects connector tails of their own, so a tail alone proves nothing:
+    ours is the group in which our memory and its references share one.
     """
     head = r"[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-"
     if not re.fullmatch(head + re.escape(doc_id[-16:].lower()), el.get("U", "").lower()):
@@ -92,7 +93,8 @@ def _created_tail(el, doc_id: str) -> str | None:
 def _orphans(root, objects, doc_id, known) -> list[str]:
     """UUIDs of our objects whose parameter connector is not in ``known``: its block was deleted.
 
-    Objects the user wired to something else stay.
+    Only a memory with our title together with the references that feed both its inputs. A
+    reference without that memory may be the user's, and what the user wired on is in use.
     """
     groups = {}
     for el in objects.values():
@@ -105,7 +107,12 @@ def _orphans(root, objects, doc_id, known) -> list[str]:
     in_use = {u.lower() for connector_id in known for u in object_ids(doc_id, connector_id).values()}
     result = []
     for group in groups.values():
-        if any(el.get("U").lower() in in_use for el in group):
+        refs = {co.get("U").lower() for el in group if el.get("Type") == "InputRef" for co in el.findall("Co")}
+        memory = next((el for el in group if el.get("Type") == "AMemory"), None)
+        if memory is None or any(el.get("U").lower() in in_use for el in group):
+            continue
+        fed = [[link.get("Input", "").lower() for link in memory.findall(f"Co[@K='{k}']/In")] for k in ("Input", "Trigger")]
+        if not all(links and refs.issuperset(links) for links in fed):
             continue
         outputs = {co.get("U").lower() for el in group for co in el.findall("Co")}
         own_links = {link for el in group for link in el.iter("In")}

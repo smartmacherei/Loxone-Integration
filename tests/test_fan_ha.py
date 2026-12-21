@@ -8,8 +8,10 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
+from time import monotonic
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 HAS_HA = importlib.util.find_spec("homeassistant") is not None
 if HAS_HA:
@@ -108,6 +110,19 @@ class VentilationHATest(unittest.IsolatedAsyncioTestCase):
         await self.state(0.0, 2.0)
         await self.entity.async_set_percentage(70)
         assert await self.sent_by(self.entity.async_turn_off()) == ["setTimer/3600/0/2/-1"]
+
+    async def test_speed_the_miniserver_does_not_adopt_expires(self):
+        # Stop input, open window or frost protection hold the fan at 0, so no speed is reported.
+        later = lambda: patch("custom_components.loxone.fan.monotonic", return_value=monotonic() + 60)
+        await self.state(0.0, 2.0)
+        await self.entity.async_turn_on(percentage=70, preset_mode="Abluft")
+        with later():
+            assert await self.sent_by(self.entity.async_turn_off()) == []
+            assert await self.sent_by(self.entity.async_set_percentage(50)) == ["setTimer/3600/50/2/-1"]
+        await self.state(0.0, 2.0)
+        await self.entity.async_set_percentage(70)
+        with later():
+            assert await self.sent_by(self.entity.async_set_preset_mode("Abluft")) == ["setTimer/3600/30/1/-1"]
 
     async def test_home_assistant_services_switch_the_fan(self):
         # HA refuses fan.turn_on and fan.turn_off for a fan that does not declare them.

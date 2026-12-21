@@ -16,8 +16,10 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from time import monotonic
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 HAS_HA = importlib.util.find_spec("homeassistant") is not None
 if HAS_HA:
@@ -48,7 +50,7 @@ class ClimateHATestCase(unittest.IsolatedAsyncioTestCase):
         self.sent = []
         self.hass.bus.async_listen(SENDDOMAIN, callback(lambda event: self.sent.append(event.data["value"])))
         self.entity = self.create()
-        self.entity.schedule_update_ha_state = lambda *args, **kwargs: None
+        self.entity.schedule_update_ha_state = self.entity.async_write_ha_state = lambda *args, **kwargs: None
 
     async def asyncTearDown(self):
         await self.hass.async_stop(force=True)
@@ -67,6 +69,25 @@ class ClimateHATestCase(unittest.IsolatedAsyncioTestCase):
 
     async def send(self, hvac_mode):
         return await self.sent_by(lambda: self.entity.set_hvac_mode(hvac_mode))
+
+    async def report(self, **values):
+        await self.entity.event_handler(NS(data={self.states[name]: value for name, value in values.items()}))
+
+    async def sent_by_scene(self, hvac_mode, temperature):
+        """HA scenes call set_hvac_mode and set_temperature without waiting for the Miniserver."""
+        def scene():
+            self.entity.set_hvac_mode(hvac_mode)
+            self.entity.set_temperature(temperature=temperature)
+        return list(await self.sent_by(scene))
+
+    async def sent_with_mode(self, hvac_mode, temperature):
+        return list(await self.sent_by(
+            lambda: self.entity.set_temperature(temperature=temperature, hvac_mode=hvac_mode)))
+
+    async def sent_later(self, temperature):
+        """A temperature long after the last mode change, which was never reported."""
+        with patch("custom_components.loxone.climate.monotonic", return_value=monotonic() + 60):
+            return list(await self.sent_by(lambda: self.entity.set_temperature(temperature=temperature)))
 
 
 @unittest.skipUnless(HAS_HA, "Run with the installed Home Assistant Python runtime")
@@ -149,20 +170,6 @@ class RoomControllerV2ModesHATest(ClimateHATestCase):
                 await self.sent_by(lambda: self.entity.set_temperature(temperature=22))
             assert self.sent == []
 
-    async def report(self, **values):
-        await self.entity.event_handler(NS(data={STATES[name]: value for name, value in values.items()}))
-
-    async def sent_by_scene(self, hvac_mode, temperature):
-        """HA scenes call set_hvac_mode and set_temperature without waiting for the Miniserver."""
-        def scene():
-            self.entity.set_hvac_mode(hvac_mode)
-            self.entity.set_temperature(temperature=temperature)
-        return list(await self.sent_by(scene))
-
-    async def sent_with_mode(self, hvac_mode, temperature):
-        return list(await self.sent_by(
-            lambda: self.entity.set_temperature(temperature=temperature, hvac_mode=hvac_mode)))
-
     async def test_temperature_after_a_mode_change_belongs_to_the_requested_mode(self):
         automatic = dict(operatingMode=0, activeMode=1, comfortTemperature=21, comfortTemperatureCool=25,
                          comfortTemperatureOffset=0, tempTarget=21)
@@ -193,6 +200,14 @@ class RoomControllerV2ModesHATest(ClimateHATestCase):
         await self.send(HVACMode.HEAT_COOL)
         await self.report(operatingMode=0)
         assert await self.sent_temperature(23) == ("setComfortModeTemp", 2)
+
+    async def test_mode_the_miniserver_does_not_adopt_expires(self):
+        # With a connected Mode input the controller keeps its mode and reports nothing.
+        await self.report(operatingMode=1, activeMode=1, comfortTemperature=21, comfortTemperatureCool=25,
+                          comfortTemperatureOffset=0, tempTarget=21)
+        for hvac_mode in (HVACMode.COOL, HVACMode.HEAT_COOL, HVACMode.OFF):
+            await self.send(hvac_mode)
+            assert await self.sent_later(22) == ["setComfortModeTemp/1"], hvac_mode
 
     async def test_unsupported_mode_with_a_temperature_is_refused(self):
         await self.report(operatingMode=0, activeMode=1, comfortTemperature=21, tempTarget=21)
@@ -316,9 +331,20 @@ class RoomControllerModesHATest(ClimateHATestCase):
                 (4, HVACMode.HEAT, ["mode/3", "settemp/1/23"]),
                 (2, HVACMode.AUTO, ["mode/0", "settemp/2/23"]),
                 (3, HVACMode.OFF, ["service/1", "settemp/1/23"])):
-            self.state(mode=mode, serviceMode=0, currHeatTempIx=1, currCoolTempIx=2)
-            assert await self.sent_by(lambda: self.entity.set_temperature(
-                temperature=23, hvac_mode=hvac_mode)) == expected, hvac_mode
+            for send in (self.sent_by_scene, self.sent_with_mode):
+                await self.report(mode=mode, serviceMode=0, currHeatTempIx=1, currCoolTempIx=2)
+                assert await send(hvac_mode, 23) == expected, (hvac_mode, send)
+
+    async def test_requested_mode_applies_only_until_a_report_or_for_a_short_time(self):
+        await self.report(mode=3, serviceMode=0, currHeatTempIx=1, currCoolTempIx=2)
+        await self.send(HVACMode.COOL)
+        assert await self.sent_later(22) == ["settemp/1/22"]
+        await self.send(HVACMode.COOL)
+        await self.report(mode=3)
+        assert await self.sent_by(lambda: self.entity.set_temperature(temperature=22)) == ["settemp/1/22"]
+        # Automatic withdraws the request: the reported side applies again.
+        await self.send(HVACMode.COOL)
+        assert await self.sent_by_scene(HVACMode.AUTO, 22) == ["mode/0", "settemp/1/22"]
 
     async def test_temperature_relative_to_comfort_is_not_overwritten(self):
         # details.temperatures of a real controller; economy (0) depends on the comfort temperature.

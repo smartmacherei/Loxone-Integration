@@ -186,8 +186,8 @@ not stay.
 
 HA sends every value on every change, every 5 minutes, at start and after every program change. A
 repeat changes nothing on an analog command; after a Miniserver restart the state is right again
-within 5 minutes. On/off values are only repeated once the automatic setup has confirmed the program
-as configured; before that it may still hold pulse commands from earlier versions.
+within 5 minutes. While an on/off value still has the pulse command of an earlier version in the
+program, HA sends it only on a state change until it is converted.
 
 Your own commands are kept: commands with your own recognition (digital ones such as `<key>=0` or
 `<key>=1` included) and commands whose recognition does not start with `<key>=`. Because of the

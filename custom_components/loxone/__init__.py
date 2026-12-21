@@ -838,10 +838,11 @@ async def _async_setup_entry(hass, config_entry):
 
     async def _reload_after_delay(delay: float) -> None:
         """Ends with the entry: an unload cancels the wait, but not the closing."""
+        # Set when this load ends, so a setup still running cannot take the mark. Registered first:
+        # a manual reload during the wait follows the lost connection too and must not upload.
+        config_entry.async_on_unload(_mark_reload)
         await asyncio.shield(hass.async_create_task(coordinator.api.close()))
         await asyncio.sleep(delay)
-        # Not earlier: a setup still running would take the mark meant for the next load.
-        config_entry.async_on_unload(_mark_reload)
         # Runs in its own task and waits for a setup in progress.
         hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
@@ -1052,7 +1053,8 @@ async def _async_setup_entry(hass, config_entry):
     # the manager starts, so even a first check already knows a freshly seeded value.
     from .ha_values import async_setup_values
     await async_setup_values(hass, config_entry,
-                             fresh=hass.data.get(DOMAIN + "_fresh", {}).pop(config_entry.entry_id, False))
+                             fresh=hass.data.get(DOMAIN + "_fresh", {}).pop(config_entry.entry_id, False),
+                             program=_program)
     if manager is not None:
         manager.start(after_connection_loss=after_connection_loss)
 

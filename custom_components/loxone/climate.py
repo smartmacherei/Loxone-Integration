@@ -8,6 +8,7 @@ https://github.com/JoDehli/PyLoxone
 import json
 import logging
 from abc import ABC
+from time import monotonic
 
 from homeassistant.components.climate import PLATFORM_SCHEMA, ClimateEntity
 from homeassistant.components.climate.const import (ClimateEntityFeature,
@@ -22,7 +23,7 @@ from voluptuous import All, Optional, Range
 
 from .startup_trace import tracked_platform
 from . import LoxoneEntity
-from .const import CONF_HVAC_AUTO_MODE, SENDDOMAIN
+from .const import CONF_HVAC_AUTO_MODE, REPORT_TIME, SENDDOMAIN
 from .helpers import (add_room_and_cat_to_value_values, get_all,
                       get_or_create_device)
 from .miniserver import get_miniserver_from_hass
@@ -176,6 +177,8 @@ class LoxoneRoomController(LoxoneEntity, ClimateEntity, ABC):
         self._stateAttribUuids = kwargs["states"]
         self._stateAttribValues = {}
         self.type = "RoomController"
+        # Heating or cooling mode and time of the last request until the Miniserver reports
+        self._requested_mode: tuple[int, float] | None = None
 
         # Set supported features
         self._attr_supported_features = (
@@ -202,6 +205,8 @@ class LoxoneRoomController(LoxoneEntity, ClimateEntity, ABC):
         for key in self._all_uuids & event.data.keys():
             self._stateAttribValues[key] = event.data[key]
             update = True
+        if self._stateAttribUuids.get("mode") in event.data:
+            self._requested_mode = None
 
         if update:
             self.async_write_ha_state()
@@ -245,14 +250,11 @@ class LoxoneRoomController(LoxoneEntity, ClimateEntity, ABC):
 
     def set_temperature(self, **kwargs):
         """Set new target temperature"""
-        # In automatic the period decides between heating and cooling, so only the modes
-        # heating and cooling replace the reported one here.
-        mode = self.get_state_value("mode")
-        hvac_mode = kwargs.get("hvac_mode")
-        if hvac_mode is not None:
+        if (hvac_mode := kwargs.get("hvac_mode")) is not None:
             self.set_hvac_mode(hvac_mode)
-            if hvac_mode in (HVACMode.HEAT, HVACMode.COOL):
-                mode = IRC_MODETOLOXONE[hvac_mode]
+        mode = self.get_state_value("mode")
+        if self._requested_mode and monotonic() - self._requested_mode[1] < REPORT_TIME:
+            mode = self._requested_mode[0]
         temp = kwargs.get("temperature")
         if temp is None:
             return
@@ -341,7 +343,10 @@ class LoxoneRoomController(LoxoneEntity, ClimateEntity, ABC):
             self.send(f"service/{IRC_SERVICE_OFF}")
         else:
             self.turn_on()
-            self.send(f"mode/{IRC_MODETOLOXONE[hvac_mode]}")
+            mode = IRC_MODETOLOXONE[hvac_mode]
+            # In automatic the period decides between heating and cooling: the reported mode applies.
+            self._requested_mode = None if hvac_mode == HVACMode.AUTO else (mode, monotonic())
+            self.send(f"mode/{mode}")
 
         self.schedule_update_ha_state()
 
@@ -369,8 +374,8 @@ class LoxoneRoomControllerV2(LoxoneEntity, ClimateEntity, ABC):
         self._stateAttribUuids = kwargs["states"]
         self._stateAttribValues = {}
         self.type = "RoomControllerV2"
-        # Requested but not reported yet
-        self._requested_operating_mode: int | None = None
+        # Mode and time of the last request until the Miniserver reports
+        self._requested_operating_mode: tuple[int, float] | None = None
         self._modeList = kwargs["details"]["timerModes"]
 
         self._attr_device_info = get_or_create_device(
@@ -438,9 +443,11 @@ class LoxoneRoomControllerV2(LoxoneEntity, ClimateEntity, ABC):
         if (hvac_mode := kwargs.get("hvac_mode")) is not None:
             self.set_hvac_mode(hvac_mode)
         reported_mode = self.get_state_value("operatingMode")
-        operating_mode = self._requested_operating_mode
-        if operating_mode is None:
-            operating_mode = reported_mode
+        operating_mode = reported_mode
+        # Without a report the Miniserver did not adopt the mode, e.g. with a connected Mode input.
+        if (self._requested_operating_mode
+                and monotonic() - self._requested_operating_mode[1] < REPORT_TIME):
+            operating_mode = self._requested_operating_mode[0]
         active_mode = self.get_state_value("activeMode")
         automatic = operating_mode in AUTOMATIC_OPMODES and reported_mode in AUTOMATIC_OPMODES
         overridden = automatic and active_mode == ACTIVE_MODE_MANUAL
@@ -572,7 +579,7 @@ class LoxoneRoomControllerV2(LoxoneEntity, ClimateEntity, ABC):
         target_mode = (
             self._autoMode if hvac_mode == HVACMode.AUTO else OPMODETOLOXONE[hvac_mode]
         )
-        self._requested_operating_mode = target_mode
+        self._requested_operating_mode = (target_mode, monotonic())
 
         self.hass.bus.fire(
             SENDDOMAIN,

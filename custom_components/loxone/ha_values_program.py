@@ -9,6 +9,7 @@ import re
 import uuid
 import xml.etree.ElementTree as ET
 
+from .block_parameters import document_id
 from .udp_errors import coded_error
 from .udp_program import _append, _span, stamp_document
 
@@ -45,12 +46,50 @@ def _own_digital(commands, key, own_id):
 
     Its text is ``=\\v`` (1.8.0) or ``=1`` (1.8.1 to 1.8.4), but a user can write the same text for
     a pulse of their own. Ours has our UUID. Config may have re-created it with a new one; then it
-    is ours only while no other command carries the value.
+    is ours only with our short name and while no other command carries the value.
     """
     found = [c for c in commands if c.get("Analog") != "true" and c.get("Check") in (key + "=1", key + "=\\v")]
     if any(c.get("U") == own_id or _carries_value(c) for c in commands):
         return next((c for c in found if c.get("U") == own_id), None)
-    return found[0] if found else None
+    return next((c for c in found if re.fullmatch(INAME + r"\d+", c.get("IName") or "")), None)
+
+
+def _uid(doc_id, label):
+    value = uuid.uuid5(uuid.NAMESPACE_URL, doc_id + "/smartmacherei/havalues/" + label).hex
+    return f"{value[:8]}-{value[8:12]}-{value[12:16]}-{doc_id[-16:]}"
+
+
+def _managed_input(objects, input_id):
+    """Our virtual UDP input, ``None`` without one.
+
+    Config may re-create the input with a new UUID when the user edits it (e.g. switching
+    commands to analog). Adopt it by title or short name.
+    """
+    found = next((el for el in objects if el.get("U") == input_id), None)
+    if found is None:
+        found = next((el for el in objects if el.get("Type") == "VirtualUdpIn"
+                      and (el.get("Title") in {TITLE} | LEGACY_TITLES or el.get("IName") == INAME)), None)
+    return found
+
+
+def _by_key(block):
+    """Commands of the input by entity key, and those without a usable one (the user's own)."""
+    commands, loose = {}, []
+    for command in block.findall("C") if block is not None else ():
+        key = _key_of(command.get("Check"))
+        if key:
+            commands.setdefault(key, []).append(command)
+        else:
+            loose.append(command)
+    return commands, loose
+
+
+def pulse_keys(xml: bytes) -> set[str]:
+    """Keys whose command in the managed input is still the digital one of an earlier release."""
+    root = ET.fromstring(xml)
+    doc_id = document_id(root)
+    commands, _ = _by_key(_managed_input(list(root.iter("C")), _uid(doc_id, "input")))
+    return {key for key, found in commands.items() if _own_digital(found, key, _uid(doc_id, key)) is not None}
 
 
 def _caption(root):
@@ -81,15 +120,11 @@ def patch_ha_values(xml: bytes, entries, port: int = PORT, remove: bool = True) 
     ``remove=False`` keeps commands whose key is not in ``entries``.
     """
     root = ET.fromstring(xml)
-    documents = [el for el in root.iter("C") if el.get("Type") == "Document"]
-    if len(documents) != 1:
-        raise ValueError("Expected one Document")
-    doc_id = documents[0].get("U", "")
+    doc_id = document_id(root)
     report = {"ha_values": 0, "ha_values_changed": False}
 
     def uid(label):
-        value = uuid.uuid5(uuid.NAMESPACE_URL, doc_id + "/smartmacherei/havalues/" + label).hex
-        return f"{value[:8]}-{value[8:12]}-{value[12:16]}-{doc_id[-16:]}"
+        return _uid(doc_id, label)
 
     wanted = sorted(entries, key=lambda e: e["key"])
     for entry in wanted:
@@ -97,23 +132,12 @@ def patch_ha_values(xml: bytes, entries, port: int = PORT, remove: bool = True) 
             raise ValueError("Unsupported HA value key")
     input_id = uid("input")
     objects = list(root.iter("C"))
-    existing = next((el for el in objects if el.get("U") == input_id), None)
+    existing = _managed_input(objects, input_id)
     if existing is not None and existing.get("Type") != "VirtualUdpIn":
         raise ValueError("Managed object was modified; refusing to overwrite it")
-    if existing is None:
-        # Config may re-create the input with a new UUID when the user edits it
-        # (e.g. switching commands to analog). Adopt it by title or short name.
-        existing = next((el for el in objects if el.get("Type") == "VirtualUdpIn"
-                         and (el.get("Title") in {TITLE} | LEGACY_TITLES or el.get("IName") == INAME)), None)
     report["ha_values"] = len(wanted)
     existing_commands = existing.findall("C") if existing is not None else []
-    commands, loose = {}, []
-    for command in existing_commands:
-        key = _key_of(command.get("Check"))
-        if key:
-            commands.setdefault(key, []).append(command)
-        else:
-            loose.append(command)  # recognition without a usable key: the user's own, kept as it is
+    commands, loose = _by_key(existing)
     # Existing commands are found by their entity key, not by their text, and kept as they are
     # (the user may have changed title, recognition, scaling or analog in Config). Forced change:
     # the analog flag on the digital commands earlier releases wrote.
