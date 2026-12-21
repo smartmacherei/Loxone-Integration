@@ -40,6 +40,6 @@ Bei Fehlern bitte Version, Firmware, Miniserver-Typ und die Meldung angeben. Die
 
 Validierung:
 
-- **Tests:** in GitHub Actions ohne HA und mit HA 2026.11.2 bestanden. Die Änderungen wurden vor dem Mergen zweimal unabhängig geprüft.
+- **Tests:** ohne HA 487 bestanden (188 übersprungen), mit HA 2026.11.2 675 bestanden (dazu 60 Teiltests), in GitHub Actions. Die Änderungen wurden vor dem Mergen zweimal unabhängig geprüft.
 - **Mit echten Projekten (offline):** Das Aufräumen von Parameter-Verdrahtungen entfernt an 5 Loxone-Projekten kein fremdes Objekt.
 - **Nicht an Hardware geprüft:** alle Änderungen dieser Version, die Neuanlage der UDP-Einrichtung mit Config 17.3, der SPS-Zustand eines Gen1-Miniservers während der Verteilung (#17).
