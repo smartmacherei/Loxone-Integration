@@ -4,6 +4,29 @@ Alle nennenswerten Änderungen an dieser Integration.
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.8.5] - 2026-12-21
+
+- Finale Version von 1.8.5b5, am Code keine weitere Änderung. Sie fasst die Vorabversionen
+  1.8.5b1 bis 1.8.5b5 zusammen:
+  - Ein/Aus-Werte von HA → Loxone halten ihren Zustand; von der Integration angelegte
+    digitale Befehle werden beim Laden auf analog umgestellt, was eine Programmänderung
+    auslöst (1.8.5b1).
+  - Nach einem Neuladen wegen Verbindungsverlust lädt die Integration kein Programm hoch
+    (1.8.5b2).
+  - Vor jedem Upload prüft sie den SPS-Zustand aller Miniserver und lädt nur im
+    Normalbetrieb hoch (1.8.5b3, Issue #17).
+  - Bausteinparameter erscheinen als Zahl-Entitäten, bei Einzelanlagen per Weg 3 aus HA
+    verstellbar (1.8.5b3), dazu viele Korrekturen aus einem Code-Review (1.8.5b3).
+  - Loxone Config 17.3 (Programmformat 179) ist für die automatische UDP-Einrichtung
+    freigegeben; vorher Abbruch mit `PROGRAM_FORMAT_UNSUPPORTED` (1.8.5b4, Issue #23).
+  - Energieflussmonitor als Leistungssensoren mit Einheit; Farblichter aus Szenen schalten
+    ein (1.8.5b4, Issues #22, #24).
+  - Gateway/Client mit einem Client auf eigenem Port; klare Meldung, wenn kein UDP-Empfang
+    läuft (1.8.5b5, Issue #28).
+  Die Einzelheiten stehen in den Abschnitten der Vorabversionen darunter.
+- Doku: Die Gerätekarte der Integration ist die Geräteseite des Miniservers und heißt wie der
+  Miniserver in Loxone Config, nicht „Loxone (smartmacherei)“ (PR #31).
+
 ## [1.8.5b5] - 2026-11-26 (Vorabversion)
 
 - Behoben: Gateway/Client-Anlagen mit einem Client auf einem anderen Port als 80. Loxone Config
