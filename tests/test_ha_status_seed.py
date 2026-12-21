@@ -177,6 +177,15 @@ def test_setup_of_an_existing_installation_changes_nothing(monkeypatch, setup):
     assert attached == [[]]
 
 
+def test_seeding_keeps_the_flags_already_stored(monkeypatch, setup):
+    hass, entry, attached = setup
+    install_fakes(monkeypatch, [entity()], [])
+    store = FakeStore({"entries": [], "applied": True})
+    monkeypatch.setattr(values, "_store", lambda hass, entry_id: store)
+    asyncio.run(values.async_setup_values(hass, entry, fresh=True))
+    assert (store.saved["seeded"], store.saved["applied"]) == (True, True)
+
+
 def test_a_failing_seed_never_breaks_the_setup(monkeypatch, setup):
     hass, entry, attached = setup
     registry, labels = install_fakes(monkeypatch, [entity()], [])

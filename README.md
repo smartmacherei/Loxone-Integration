@@ -160,7 +160,9 @@ the Loxone program without creating objects in Loxone Config:
 3. Press **Apply HA values to program**. The integration downloads the current program from
    the Miniserver, backs it up, adds one virtual UDP input "Home Assistant - HA nach Loxone (UDP)" (port 55556) with
    one command per value under the gateway's (or only Miniserver's) virtual inputs,
-   uploads and restarts. Nothing changes without the button, even when labels change.
+   uploads and restarts. Nothing changes without the button, even when labels change. After
+   the integration was removed and added again, the values stay in the program; press the
+   button once so HA sends them again.
 4. From then on every state change is sent as `<key>=<number>`, plus all values every
    5 minutes and after each program change. In Loxone Config, load the project from the
    Miniserver and drag the commands from the periphery onto your pages; clients reach
@@ -184,12 +186,13 @@ not stay.
 
 HA sends every value on every change, every 5 minutes, at start and after every program change. A
 repeat changes nothing on an analog command; after a Miniserver restart the state is right again
-within 5 minutes.
+within 5 minutes. While an on/off value still has the pulse command of an earlier version in the
+program, HA sends it only on a state change until it is converted.
 
-Your own commands are kept: commands with your own recognition (digital ones such as `<key>=0`
-included) and commands whose recognition does not start with `<key>=`. Because of the repeats, your
-own digital command `<key>=0` now fires every 5 minutes while the state is 0; it is no longer needed
-and can go.
+Your own commands are kept: commands with your own recognition (digital ones such as `<key>=0` or
+`<key>=1` included) and commands whose recognition does not start with `<key>=`. Because of the
+repeats, your own digital command fires every 5 minutes while HA sends that value. For a pulse on
+the change only, evaluate the edge of the analog value in Loxone.
 
 Digital commands created by earlier versions (`<key>=1` from 1.8.1 to 1.8.4, `<key>=\v` from 1.8.0)
 are switched to analog with `<key>=\v` the next time the integration loads. That is a program change

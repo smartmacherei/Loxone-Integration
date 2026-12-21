@@ -30,19 +30,19 @@ def listen_once(hass, entry, event_type, listener):
     entry.async_on_unload(cancel)
 
 
-# entry_id -> token rejections in a row; outlives the reload it causes.
-TOKEN_FAILURES = "loxone_token_failures"
-TOKEN_RETRY_MAX = 300
+# entry_id -> token rejections and unexpected errors in a row; outlives the reload it causes.
+LISTENER_FAILURES = "loxone_listener_failures"
+RETRY_MAX = 300
 
 
-def token_retry_delay(failures):
-    """Seconds before the reload after ``failures`` token rejections in a row: 1, 2, 4 ... 300."""
-    return min(2 ** (failures - 1), TOKEN_RETRY_MAX)
+def retry_delay(failures):
+    """Seconds before the reload after ``failures`` failed listeners in a row: 1, 2, 4 ... 300."""
+    return min(2 ** (failures - 1), RETRY_MAX)
 
 
 def token_accepted(hass, entry_id, api):
-    """A connection that authenticated ends a series of token rejections."""
-    failures = hass.data.get(TOKEN_FAILURES)
+    """A connection that authenticated ends a series of failures."""
+    failures = hass.data.get(LISTENER_FAILURES)
     if failures and entry_id in failures and api.authentication_state == "accepted":
         del failures[entry_id]
 
@@ -50,10 +50,11 @@ def token_accepted(hass, entry_id, api):
 def listener_ended(hass, entry_id, task, reload, forget_token):
     """Every end of the WebSocket listener by an error reloads; the reload marks the connection loss.
 
-    An unload cancels the task and an HA stop ends it regularly: no reload. A Miniserver that keeps
-    rejecting the token while setup still works is retried with a growing delay, not every second.
+    An unload cancels the task and an HA stop ends it regularly: no reload. A rejected token or an
+    unexpected error can return on every attempt while setup still works: retried with a growing
+    delay, not every second.
     """
-    from websockets.exceptions import ConnectionClosedOK
+    from websockets.exceptions import ConnectionClosed
 
     from .pyloxone_api.exceptions import (LoxoneConnectionClosedOk, LoxoneConnectionError,
                                           LoxoneOutOfServiceException, LoxoneTokenError)
@@ -63,21 +64,23 @@ def listener_ended(hass, entry_id, task, reload, forget_token):
     error = task.exception()
     if error is None:
         return
-    if isinstance(error, LoxoneTokenError):
-        failures = hass.data.setdefault(TOKEN_FAILURES, {})
-        failures[entry_id] = failures.get(entry_id, 0) + 1
-        delay = token_retry_delay(failures[entry_id])
-        _LOGGER.error("Loxone Miniserver rejected the token (%s time(s) in a row); next attempt in %s s, at %s",
-                      failures[entry_id], delay, (datetime.now() + timedelta(seconds=delay)).strftime("%H:%M:%S"))
-        forget_token()
-        reload(delay)
-        return
     if isinstance(error, (LoxoneOutOfServiceException, LoxoneConnectionError, LoxoneConnectionClosedOk,
-                          ConnectionClosedOK)):
+                          ConnectionClosed)):
         _LOGGER.debug("Loxone %s received. Try to reloading Loxone integration.", type(error).__name__)
+        reload(1.0)
+        return
+    failures = hass.data.setdefault(LISTENER_FAILURES, {})
+    failures[entry_id] = failures.get(entry_id, 0) + 1
+    delay = retry_delay(failures[entry_id])
+    at = (datetime.now() + timedelta(seconds=delay)).strftime("%H:%M:%S")
+    if isinstance(error, LoxoneTokenError):
+        _LOGGER.error("Loxone Miniserver rejected the token (%s failure(s) in a row); next attempt in %s s, at %s",
+                      failures[entry_id], delay, at)
+        forget_token()
     else:
-        _LOGGER.warning("Loxone WebSocket listener failed, reloading: %r", error)
-    reload(1.0)
+        _LOGGER.warning("Loxone WebSocket listener failed (%s failure(s) in a row); next attempt in %s s, at %s: %r",
+                        failures[entry_id], delay, at, error)
+    reload(delay)
 
 
 async def save_token_and_close(hass, entry, api):

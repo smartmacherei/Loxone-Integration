@@ -28,6 +28,9 @@ LABEL = "loxone"
 LABEL_ICON, LABEL_COLOR = "mdi:alpha-l-box", "green"
 STATUS_UNIQUE_SUFFIX = "-ha_connected"
 KEY = DOMAIN + "_ha_values"
+# Kept with the wish list. applied: the button was pressed, so the list is complete and values missing on
+# it may leave the program.
+FLAGS = ("seeded", "applied")
 RESEND = timedelta(minutes=5)
 PARAM_TRIGGER_DELAY = 0.3  # seconds between a parameter value and its trigger edge
 UNKNOWN = {None, "", "unknown", "unavailable"}
@@ -111,11 +114,14 @@ def program_entries(entries):
     return result
 
 
-def mark_parameters(hass, entries):
-    """Entries of this integration's parameter numbers carry their connector as ``target``."""
+def mark_parameters(hass, entries, kept=frozenset()):
+    """Entries of this integration's parameter numbers carry their connector as ``target``.
+
+    ``kept``: connectors which count as parameters although no list names them.
+    """
     from homeassistant.helpers import entity_registry as er
     registry = er.async_get(hass)
-    known = {p["unique_id"] for params in hass.data.get(DOMAIN + "_parameters", {}).values() for p in params}
+    known = kept | {p["unique_id"] for params in hass.data.get(DOMAIN + "_parameters", {}).values() for p in params}
     for entry in entries:
         item = registry.async_get(entry["entity_id"])
         if (item is not None and item.platform == DOMAIN and item.domain == "number"
@@ -176,7 +182,8 @@ async def _async_seed(hass, entry, state, store):
     found = entries_for(status.entity_id, hass.states.get(status.entity_id), hass.config.language) or []
     entries = sorted(found, key=lambda e: e["key"])
     state["entries"] = entries
-    await store.async_save({"entries": entries, "seeded": True})
+    state["seeded"] = True
+    await store.async_save(_stored(state))
     return True
 
 
@@ -185,15 +192,34 @@ def _store(hass, entry_id):
     return Store(hass, 1, f"loxone.ha_values.{entry_id}")
 
 
+def _state(data, store):
+    """Runtime state from the stored data; ``_stored`` is the way back. One store keeps the writes in order.
+
+    ``pulses``: keys with a pulse command in the program at load, ``None`` without a program.
+    ``confirmed``: keys a check has found as wanted since then. ``checking``: keys the next result confirms.
+    """
+    data = data or {}
+    return {"entries": list(data.get("entries", [])), "sender": None, "store": store,
+            "pulses": None, "confirmed": set(), "checking": set(),
+            **{f: True for f in FLAGS if data.get(f)}}
+
+
+def _stored(state):
+    return {"entries": state["entries"], **{f: True for f in FLAGS if state.get(f)}}
+
+
 class HaValuesSender:
     """Sends ``key=value`` datagrams.
 
     Every value, on/off as 1/0 included, goes out on every change, every 5 minutes, at start
     and after a program change. Its analog command holds the value, so a repeat changes nothing.
+    An on/off value whose command may still be a pulse from 1.8.1 to 1.8.4 (``may_pulse``) goes
+    out only when the state really changes: a repeat would ring the bell or toggle a light again.
     """
 
-    def __init__(self, hass, entries, host, port=PORT):
+    def __init__(self, hass, entries, host, port=PORT, may_pulse=lambda key: False):
         self.hass, self.entries, self.host, self.port = hass, entries, host, port
+        self.may_pulse = may_pulse
         self.socket = None
         # Resolved once off the loop: sendto with a name looks it up in the loop for every datagram.
         self.address = None
@@ -236,7 +262,11 @@ class HaValuesSender:
     @callback
     def _changed(self, event):
         entity_id = event.data.get("entity_id")
-        self.send([e for e in self.entries if e["entity_id"] == entity_id])
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        # Unknown predecessors (restart, entity just appeared) and attribute-only updates are no change.
+        changed = old is not None and new is not None and old.state not in UNKNOWN and old.state != new.state
+        self.send([e for e in self.entries if e["entity_id"] == entity_id
+                   and (changed or not e["digital"] or not self.may_pulse(e["key"]))])
 
     @callback
     def _tick(self, _now):
@@ -246,7 +276,7 @@ class HaValuesSender:
             self.send_all()
 
     def send_all(self):
-        self.send(self.entries)
+        self.send([e for e in self.entries if not e["digital"] or not self.may_pulse(e["key"])])
 
     def send(self, entries):
         if self.socket is None or self.address is None:
@@ -285,19 +315,43 @@ def _attach(hass, entry, state):
     manager = hass.data.get(DOMAIN + "_udp_setup", {}).get(entry.entry_id)
     if manager is not None:
         manager.ha_values = program_entries(state["entries"])
+        manager.ha_values_remove = bool(state.get("applied"))
     if state.get("sender") is not None:
         state["sender"].stop()
-    sender = HaValuesSender(hass, state["entries"], entry.options.get("host"))
+
+    def may_pulse(key):
+        return key not in state["confirmed"] and (state["pulses"] is None or key in state["pulses"])
+    sender = HaValuesSender(hass, state["entries"], entry.options.get("host"), may_pulse=may_pulse)
     sender.start()
     state["sender"] = sender
+
+    def configured():
+        state["confirmed"] |= state["checking"]
+        sender.send_all()
     if manager is not None:
-        manager.configured_callbacks = [sender.send_all]
+        # A check already running works on the list before this one; keys added now wait for their own.
+        if manager.task is None or manager.task.done():
+            state["checking"] = {e["key"] for e in state["entries"]}
+        manager.configured_callbacks = [configured]
 
 
-async def async_setup_values(hass, entry, fresh=False):
+async def _async_pulse_keys(hass, program):
+    """Keys with a pulse command in the loaded program, ``None`` if that is not known."""
+    if not program:
+        return None
+    from .ha_values_program import pulse_keys
+    try:
+        return await hass.async_add_executor_job(pulse_keys, program)
+    except Exception as err:  # noqa: BLE001 - an unreadable program is the same as none
+        _LOGGER.warning("Loxone HA values: on/off values are not repeated, program not readable: %s", type(err).__name__)
+        return None
+
+
+async def async_setup_values(hass, entry, fresh=False, program=None):
     store = _store(hass, entry.entry_id)
     data = await store.async_load()
-    state = {"entries": list((data or {}).get("entries", [])), "sender": None}
+    state = _state(data, store)
+    state["pulses"] = await _async_pulse_keys(hass, program)
     hass.data.setdefault(KEY, {})[entry.entry_id] = state
     if seed_due(data, fresh):
         try:
@@ -319,11 +373,17 @@ async def async_apply(hass, entry):
     german = str(getattr(hass.config, "language", "en")).lower().startswith("de")
     limit = int(entry.options.get("udp_max_signals") or 500)
     entries, unsupported, beyond = desired(hass, limit, hass.config.language)
-    mark_parameters(hass, entries)
-    store = _store(hass, entry.entry_id)
-    await store.async_save({**((await store.async_load()) or {}), "entries": entries})
-    state = hass.data.setdefault(KEY, {}).setdefault(entry.entry_id, {"entries": [], "sender": None})
+    states = hass.data.setdefault(KEY, {})
+    if entry.entry_id not in states:
+        store = _store(hass, entry.entry_id)
+        states[entry.entry_id] = _state(await store.async_load(), store)
+    state = states[entry.entry_id]
+    # No list at all: the program download failed at load. The wiring in the program stays.
+    unlisted = entry.entry_id not in hass.data.get(DOMAIN + "_parameters", {})
+    mark_parameters(hass, entries, {e["target"] for e in state["entries"] if e.get("target")} if unlisted else set())
     state["entries"] = entries
+    state["applied"] = True
+    await state["store"].async_save(_stored(state))
     _attach(hass, entry, state)
     if beyond:
         _LOGGER.warning("Loxone HA values: %s values exceed the limit of %s (option udp_max_signals)", len(beyond), limit)

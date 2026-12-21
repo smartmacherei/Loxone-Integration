@@ -458,3 +458,25 @@ def test_cleanup_defers_when_the_archive_is_not_the_loaded_project(monkeypatch, 
     assert run_cleanup(monkeypatch, tmp_path, topology.program_from_zip(archive(structure=STRUCTURE)),
                        archive(full=full, structure=structure)) == []
     assert not (tmp_path / "loxone_registry_backups").exists()
+
+
+CL2, CL2_IN = "40000000-0000-0000-ffff000000000004", "40000000-0000-0001-ffff000000000004"
+
+
+@pytest.mark.parametrize("titles,plc,expected", [
+    (("Haus", "Haus", "Client"), {"192.168.0.10": 6}, {"Haus": 6, "Haus (192.168.9.20:80)": 5, "Client": 5}),
+    (("Gateway", "Haus", "Haus"), {"192.168.9.20": 6}, {"Gateway": 5, "Haus": 6, "Haus (192.168.9.40:80)": 5}),
+    (("Gateway", "Haus", "Haus"), {"192.168.9.20": None}, {"Gateway": 5, "Haus": None, "Haus (192.168.9.40:80)": 5}),
+], ids=["gateway_busy", "client_busy", "client_silent"])
+def test_equal_titles_do_not_hide_a_busy_miniserver(tmp_path, titles, plc, expected):
+    gateway, first, second = titles
+    slaves = GATEWAY_OBJ.replace("</C>", f'<SLAVE Used="true" Name="C2" IP="192.168.9.40" Type="2" Port="80" uuid="{CL2}"/></C>')
+    full = document(live(GW, gateway, GW_IN, slaves), live(CL, first, CL_IN), live(CL2, second, CL2_IN),
+                    prog(GW, gateway), prog(CL, first), prog(CL2, second))
+    client = FakeClient(tmp_path)
+    client.raw = archive(full)
+    client.plc.update(plc)
+    result = installer.install(client, str(tmp_path), 55555, lambda raw, xml: {GW_IN, CL_IN}, threading.Event(), gateway=True)
+    assert result["state"] == "upload_deferred" and result["deferred_reason"] == "miniserver_busy"
+    assert result["plc_states"] == expected
+    assert client.events == [] and list(tmp_path.iterdir()) == []

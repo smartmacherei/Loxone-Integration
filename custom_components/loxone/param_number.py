@@ -12,6 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 
+from .ha_values import KEY
 from .helpers import get_or_create_device, get_room_name_from_room_uuid
 
 SIGNAL_PARAMETERS = "loxone_parameters_{}"
@@ -56,6 +57,12 @@ class BlockParameterNumber(RestoreNumber):
             control.get("type") or param["block_type"],
             get_room_name_from_room_uuid(loxconfig, control.get("room") or param["room"]))
 
+    @property
+    def device_info(self):
+        # A mapped room must not create an HA area with its Loxone name.
+        mapper = self.hass.data.get("loxone_area_mapping", {}).get(self._entry_id) if self.hass else None
+        return mapper.device_info(self.unique_id, self._attr_device_info) if mapper else self._attr_device_info
+
     async def async_added_to_hass(self):
         if self._wired:
             # HA is the source: keep the last value set here across HA restarts.
@@ -74,7 +81,10 @@ class BlockParameterNumber(RestoreNumber):
             self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
-        if not self._wired:
+        # The program can keep the wiring without the wish list (integration added again); then
+        # nothing sends the value. Asked now: the list is loaded after the entity was created.
+        entries = self.hass.data.get(KEY, {}).get(self._entry_id, {}).get("entries", ())
+        if not self._wired or not any(e.get("target") == self.unique_id for e in entries):
             language = str(getattr(self.hass.config, "language", "en"))
             raise HomeAssistantError(HINT["de" if language.lower().startswith("de") else "en"])
         # Weg 3 follows this entity's state and sends the value with its trigger edge.

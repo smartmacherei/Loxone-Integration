@@ -75,6 +75,15 @@ class BlockParameterNumberHATest(unittest.IsolatedAsyncioTestCase):
         assert entity.native_value == 70.0  # HA's last value survives an HA restart
         async_dispatcher_send(self.hass, SIGNAL_PARAMETERS.format("entry"), {PARAM["unique_id"]: 10.0})
         await self.hass.async_block_till_done()
+        # Wired in the program but not on the wish list (integration removed and added again): nothing sends it.
+        lists = self.hass.data.setdefault("loxone_ha_values", {})
+        for state in (None, {"entries": [{"key": "sensor.x"}, {"key": "number.y", "target": "other"}]}):
+            if state:
+                lists["entry"] = state
+            with self.assertRaises(HomeAssistantError):
+                await entity.async_set_native_value(80.0)
+        assert entity.writes == [] and entity.native_value == 70.0
+        lists["entry"]["entries"] = [{"key": "number.x", "target": PARAM["unique_id"]}]  # the button
         await entity.async_set_native_value(80.0)
         assert entity.writes == [80.0]  # the program value does not overwrite HA's
         assert entity.extra_state_attributes["controlled_by_ha"] is True

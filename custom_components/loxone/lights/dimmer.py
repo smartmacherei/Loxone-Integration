@@ -10,6 +10,11 @@ from ..const import DOMAIN, SENDDOMAIN
 from ..helpers import get_or_create_device, hass_to_lox, lox_to_hass
 
 
+def dimmer_position(brightness):
+    """Loxone position for a HASS brightness; only brightness 0 gives 0, which is off."""
+    return max(1, round(hass_to_lox(brightness))) if brightness else 0
+
+
 class LoxoneDimmer(LoxoneEntity, LightEntity):
     """Representation of a Loxone Dimmer."""
 
@@ -20,7 +25,6 @@ class LoxoneDimmer(LoxoneEntity, LightEntity):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         """Initialize the dimmer ."""
-        self._attr_is_on = STATE_UNKNOWN
         self._attr_unique_id = self.uuidAction
         self._position = 0.0
         self._step = 1
@@ -69,7 +73,7 @@ class LoxoneDimmer(LoxoneEntity, LightEntity):
                 SENDDOMAIN,
                 dict(
                     uuid=self.uuidAction,
-                    value=round(hass_to_lox(kwargs[ATTR_BRIGHTNESS])),
+                    value=dimmer_position(kwargs[ATTR_BRIGHTNESS]),
                 ),
             )
         else:
@@ -100,16 +104,13 @@ class LoxoneDimmer(LoxoneEntity, LightEntity):
             if self._max is not None and self._max != STATE_UNKNOWN:
                 position = min(position, self._max)
             self._attr_brightness = lox_to_hass(position)
+            self._attr_is_on = self._attr_brightness > 0
             request_update = True
-
-        self._attr_is_on = (
-            True if self._attr_brightness and self._attr_brightness > 0 else False
-        )
 
         if request_update:
             if not self._attr_available:
                 min_max_values_are_not_unknown = self._min != STATE_UNKNOWN and self._max != STATE_UNKNOWN
-                if min_max_values_are_not_unknown or self._attr_is_on != STATE_UNKNOWN:
+                if min_max_values_are_not_unknown or self._attr_is_on is not None:
                     self._attr_available = True
             self.async_schedule_update_ha_state()
 

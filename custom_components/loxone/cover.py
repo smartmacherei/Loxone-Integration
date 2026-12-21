@@ -87,19 +87,24 @@ async def async_setup_entry(
 
     platform = entity_platform.async_get_current_platform()
     platform.async_register_entity_service(
-        SERVICE_ENABLE_SUN_AUTOMATION, {}, "enable_sun_automation"
+        SERVICE_ENABLE_SUN_AUTOMATION,
+        {},
+        "enable_sun_automation",
+        [SUPPORT_SUN_AUTOMATION],
     )
 
     platform.async_register_entity_service(
         SERVICE_DISABLE_SUN_AUTOMATION,
         {},
         "disable_sun_automation",
+        [SUPPORT_SUN_AUTOMATION],
     )
 
     platform.async_register_entity_service(
         SERVICE_QUICK_SHADE,
         {},
         "quick_shade",
+        [SUPPORT_QUICK_SHADE],
     )
 
 
@@ -114,17 +119,13 @@ class LoxoneGate(LoxoneEntity, CoverEntity):
         self._position_uuid = kwargs["states"]["position"]
         self._state_uuid = kwargs["states"]["active"]
         self._position = None
+        self._closed = None
         self._is_opening = False
         self._is_closing = False
         self.type = "Gate"
         self._attr_device_info = get_or_create_device(
             self.unique_id, self.name, self.type, self.room
         )
-
-        if self._position is None:
-            self._closed = True
-        else:
-            self._closed = self.current_cover_position <= 0
 
     @property
     def supported_features(self):
@@ -236,7 +237,7 @@ class LoxoneWindow(LoxoneEntity, CoverEntity):
         super().__init__(**kwargs)
         self.hass = kwargs["hass"]
         self._position = None
-        self._closed = True
+        self._closed = None
         self._direction = 0
 
         self.type = "Window"
@@ -339,7 +340,8 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
             self.states["autoInfoText"] = ""
         if "autoState" not in self.states:
             self.states["autoState"] = ""
-        self._position = 0
+        self._position = None
+        self._closed = None
         self._position_loxone = -1
         self._tilt_position_loxone = 1
         self._target_position = None
@@ -361,11 +363,6 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
         if "animation" in self.details:
             self._animation = self.details["animation"]
 
-        if self._position is None:
-            self._closed = True
-        else:
-            self._closed = self.current_cover_position <= 0
-
         self.type = "Jalousie"
         self._attr_device_info = get_or_create_device(
             self.unique_id, self.name, self.type, self.room
@@ -375,11 +372,12 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
     def supported_features(self):
         """Flag supported features."""
         supported_features = (
-            CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE | CoverEntityFeature.STOP
+            CoverEntityFeature.OPEN
+            | CoverEntityFeature.CLOSE
+            | CoverEntityFeature.STOP
+            | CoverEntityFeature.SET_POSITION
+            | SUPPORT_QUICK_SHADE
         )
-
-        if self.current_cover_position is not None:
-            supported_features |= CoverEntityFeature.SET_POSITION
 
         if (
             self.current_cover_tilt_position is not None
@@ -389,7 +387,6 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
                 CoverEntityFeature.OPEN_TILT
                 | CoverEntityFeature.CLOSE_TILT
                 | CoverEntityFeature.SET_TILT_POSITION
-                | SUPPORT_QUICK_SHADE
             )
 
         if self._is_automatic:
@@ -521,7 +518,11 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
     @property
     def shade_postion_as_text(self):
         """Returns shade postionn as text"""
-        if self.current_cover_tilt_position == 100 and self.current_cover_position < 10:
+        if (
+            self.current_cover_tilt_position == 100
+            and self.current_cover_position is not None
+            and self.current_cover_position < 10
+        ):
             return "shading on"
         else:
             return " "
@@ -556,21 +557,12 @@ class LoxoneJalousie(LoxoneEntity, CoverEntity):
         """Close the cover."""
         if self._position == 0:
             return
-        elif self._position is None:
-            self._closed = True
-            self.schedule_update_ha_state()
-            return
-
         self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="FullDown"))
         self.schedule_update_ha_state()
 
     def open_cover(self, **kwargs):
         """Open the cover."""
         if self._position == 100.0:
-            return
-        elif self._position is None:
-            self._closed = False
-            self.schedule_update_ha_state()
             return
         self.hass.bus.fire(SENDDOMAIN, dict(uuid=self.uuidAction, value="FullUp"))
         self.schedule_update_ha_state()

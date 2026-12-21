@@ -485,19 +485,24 @@ def _stamp_structure(content: bytes, date: str) -> bytes:
     return content
 
 
-def prepare(raw: bytes, target: str, selected: set[str], gateway: bool = False, ha_values=None) -> tuple[bytes, dict]:
-    """``ha_values``: wish list for the HA -> Loxone input (Weg 3); ``None`` leaves it alone."""
+def prepare(raw: bytes, target: str, selected: set[str], gateway: bool = False, ha_values=None,
+            ha_values_remove: bool = True) -> tuple[bytes, dict]:
+    """``ha_values``: wish list for the HA -> Loxone input (Weg 3); ``None`` leaves it alone.
+
+    ``ha_values_remove``: also take out commands and parameter wiring that are not on the list.
+    """
     from .ha_values_program import patch_ha_values
     from .param_wiring import patch_parameter_wiring
 
     def with_ha_values(patched, report):
         if ha_values is None:
             return patched
-        patched, extra = patch_ha_values(patched, ha_values)
+        patched, extra = patch_ha_values(patched, ha_values, remove=ha_values_remove)
         report.update(extra)
         # Block parameters controlled from HA (single Miniserver only, see param_wiring).
         # A Gateway/Client project and its partials get no wiring (and lose earlier ones).
-        patched, extra = patch_parameter_wiring(patched, [] if member == PROJECT else ha_values)
+        patched, extra = patch_parameter_wiring(patched, [] if member == PROJECT else ha_values,
+                                                remove=ha_values_remove)
         report.update(extra)
         return patched
 
@@ -556,11 +561,35 @@ def prepare(raw: bytes, target: str, selected: set[str], gateway: bool = False, 
     return result, report
 
 
+def _write_file(path: Path, data: bytes):
+    """Write durably under a temporary name first, so a cut-off file never carries the final name."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with temporary.open("wb") as handle:
+            os.chmod(temporary, 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _describes(metadata: Path, checksum: str, size: int) -> bool:
+    try:
+        saved = json.loads(metadata.read_text(encoding="utf-8"))
+    except ValueError:  # cut off while an earlier release wrote it
+        return False
+    return saved.get("sha256") == checksum and saved.get("bytes") == size
+
+
 def backup(directory: str, source: str, raw: bytes, gateway: bool = False) -> str:
     """Durably save and read back the FULL original archive before any upload.
 
-    Content-addressed filenames never overwrite another project version. Backups
-    contain credentials and are deliberately outside the web-accessible www path.
+    Content-addressed filenames never overwrite another project version, so a file with
+    other content is a damaged copy of this one and is written again. Backups contain
+    credentials and are deliberately outside the web-accessible www path.
     For a Gateway/Client archive the openable project is the full ``sps.Loxone``.
     """
     _, xml = unpack(raw, gateway)
@@ -569,12 +598,8 @@ def backup(directory: str, source: str, raw: bytes, gateway: bool = False) -> st
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     checksum = digest(raw)
     path = folder / (checksum + ".zip")
-    if not path.exists():
-        with path.open("xb") as handle:
-            os.chmod(path, 0o600)
-            handle.write(raw)
-            handle.flush()
-            os.fsync(handle.fileno())
+    if not path.exists() or path.read_bytes() != raw:
+        _write_file(path, raw)
     mark("backup_verify")
     if digest(path.read_bytes()) != checksum:
         raise coded_error("BACKUP_CHECKSUM_MISMATCH", "Backup read-back checksum mismatch; upload blocked")
@@ -582,20 +607,15 @@ def backup(directory: str, source: str, raw: bytes, gateway: bool = False) -> st
     project = path.with_suffix(".Loxone")
     project_data = b"\xef\xbb\xbf" + xml.removeprefix(b"\xef\xbb\xbf")
     mark("backup_write")
-    if not project.exists():
-        with project.open("xb") as handle:
-            os.chmod(project, 0o600)
-            handle.write(project_data)
-            handle.flush()
-            os.fsync(handle.fileno())
+    if not project.exists() or project.read_bytes() != project_data:
+        _write_file(project, project_data)
     mark("backup_verify")
     if project.read_bytes() != project_data:
         raise coded_error("BACKUP_CHECKSUM_MISMATCH", "Loxone Config project backup verification failed; upload blocked")
     mark("backup_write")
     instructions = folder / "RESTORE.txt"
     if not instructions.exists():
-        with instructions.open("x", encoding="utf-8") as handle:
-            handle.write(
+        _write_file(instructions, (
                 "LOXONE PROJECT BACKUP / LOXONE-PROJEKTSICHERUNG\n\n"
                 "EN: Disable automatic UDP setup in Home Assistant or stop HA first.\n"
                 "Copy the .Loxone file to your computer. Open it in Loxone Config,\n"
@@ -616,20 +636,14 @@ def backup(directory: str, source: str, raw: bytes, gateway: bool = False) -> st
                 "Eine zusätzliche Kopie außerhalb des HA-Servers aufbewahren.\n\n"
                 "These files contain credentials. Do not publish them.\n"
                 "Diese Dateien enthalten Zugangsdaten. Nicht veröffentlichen.\n"
-            )
-            handle.flush()
-            os.fsync(handle.fileno())
+        ).encode("utf-8"))
     metadata = path.with_suffix(".json")
-    if not metadata.exists():
-        with metadata.open("x", encoding="utf-8") as handle:
-            os.chmod(metadata, 0o600)
-            json.dump({"source": source, "sha256": checksum, "bytes": len(raw),
-                       "created_utc": dt.datetime.now(dt.timezone.utc).isoformat()}, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
+    if not metadata.exists() or not _describes(metadata, checksum, len(raw)):
+        _write_file(metadata, json.dumps(
+            {"source": source, "sha256": checksum, "bytes": len(raw),
+             "created_utc": dt.datetime.now(dt.timezone.utc).isoformat()}, indent=2).encode("utf-8"))
     mark("backup_verify")
-    saved = json.loads(metadata.read_text(encoding="utf-8"))
-    if saved.get("sha256") != checksum or saved.get("bytes") != len(raw):
+    if not _describes(metadata, checksum, len(raw)):
         raise coded_error("BACKUP_CHECKSUM_MISMATCH", "Backup metadata verification failed; upload blocked")
     if os.name != "nt":
         descriptor = os.open(folder, os.O_RDONLY)

@@ -1380,16 +1380,14 @@
      "label": "kWh price export",
      "short": "Pre",
      "step": 0.1,
-     "default": 0.2,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.2
     },
     {
      "key": "Pri",
      "label": "kWh price import",
      "short": "Pri",
      "step": 0.1,
-     "default": 0.2,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.2
     },
     {
      "key": "CO2",
@@ -1830,16 +1828,14 @@
      "label": "kWh price export",
      "short": "Pre",
      "step": 0.1,
-     "default": 0.2,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.2
     },
     {
      "key": "PriceConsume",
      "label": "kWh price import",
      "short": "Pri",
      "step": 0.1,
-     "default": 0.2,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.2
     },
     {
      "key": "CO2Factor",
@@ -1948,7 +1944,7 @@
      "label": "Days until Filter Change",
      "short": "Dfc",
      "default": 0.0,
-     "unit": "$$STRING::DAYS$$"
+     "unit": "d"
     },
     {
      "key": "TimeAddional",
@@ -2373,7 +2369,7 @@
      "label": "Maintenance Interval",
      "short": "Dm",
      "default": 0.0,
-     "unit": "$$STRING::DAYS$$"
+     "unit": "d"
     },
     {
      "key": "TempLimitC",
@@ -3484,36 +3480,12 @@
      "default": 75.0
     },
     {
-     "key": "AlarmVol",
-     "label": "Alarm volume",
-     "short": "Va",
-     "min": 0.0,
-     "max": 100.0,
-     "default": 75.0
-    },
-    {
      "key": "BellVol",
      "label": "Doorbell volume",
      "short": "Vbe",
      "min": 0.0,
      "max": 100.0,
      "default": 20.0
-    },
-    {
-     "key": "BellVol",
-     "label": "Doorbell volume",
-     "short": "Vbe",
-     "min": 0.0,
-     "max": 100.0,
-     "default": 20.0
-    },
-    {
-     "key": "BuzzVol",
-     "label": "Alarm clock volume",
-     "short": "Vbu",
-     "min": 0.0,
-     "max": 100.0,
-     "default": 10.0
     },
     {
      "key": "BuzzVol",
@@ -3527,14 +3499,6 @@
      "key": "TTSVol",
      "label": "TTS volume",
      "short": "Vt",
-     "min": 0.0,
-     "max": 100.0,
-     "default": 20.0
-    },
-    {
-     "key": "TTSVol",
-     "label": "TTS minimum volume",
-     "short": "Vtmin",
      "min": 0.0,
      "max": 100.0,
      "default": 20.0
@@ -5980,23 +5944,20 @@
      "label": "Price Eco",
      "short": "PrEco",
      "step": 0.1,
-     "default": 0.1,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.1
     },
     {
      "key": "PrPrio",
      "label": "Price Priority",
      "short": "PrPrio",
      "step": 0.1,
-     "default": 0.2,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.2
     },
     {
      "key": "PrHour",
      "label": "Connection fee per hour",
      "short": "Cfp",
-     "default": 0.0,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.0
     }
    ]
   },
@@ -6013,8 +5974,7 @@
      "key": "priceHour",
      "label": "Connection fee per hour",
      "short": "Cfp",
-     "default": 0.0,
-     "unit": "$$STRING::CURRENCY$$"
+     "default": 0.0
     },
     {
      "key": "offset",

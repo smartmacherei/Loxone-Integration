@@ -318,3 +318,142 @@ def test_config_save_of_an_older_project_waits_for_a_deliberate_check(tmp_path):
     deliberate = installer.install(client, str(tmp_path), 55555, select, threading.Event(), gateway=True,
                                    ha_values=entries)
     assert deliberate["state"] == "restarting" and client.events == ["ftp", "upload", "activate", "restart"]
+
+
+NUMBER = [{"key": "input_select.mode", "title": "Modus", "digital": False}]
+
+
+def command_xml(xml, u):
+    return next(ET.tostring(c) for c in managed(xml)[0].findall("C") if c.get("U") == u)
+
+
+@pytest.mark.parametrize("entries,check", [
+    (ENTRIES, "binary_sensor.tor=1"), (ENTRIES, "binary_sensor.tor=\\v"), (ENTRIES, "sensor.pool=1"),
+    (NUMBER, "input_select.mode=2"), (NUMBER, "input_select.mode=1"), (NUMBER, "input_select.mode=\\v"),
+])
+@pytest.mark.parametrize("first", [True, False])
+def test_digital_command_of_the_user_next_to_ours_is_never_changed(entries, check, first):
+    patched, _ = values.patch_ha_values(SINGLE, entries)
+    own = with_command(patched, check, "Mein Impuls", "VUIC9", TWIN_U)
+    if not first:
+        block = managed(patched)[0]
+        root = ET.fromstring(own)
+        parent = next(el for el in root.iter("C") if el.get("U") == block.get("U"))
+        twin = next(c for c in parent if c.get("U") == TWIN_U)
+        parent.remove(twin)
+        parent.append(twin)
+        own = ET.tostring(root)
+    assert values.patch_ha_values(own, entries) == (own, {"ha_values": len(entries), "ha_values_changed": False})
+    # A rebuild for another reason keeps it as well.
+    more = entries + [{"key": "sensor.neu", "title": "Neu", "digital": False}]
+    rebuilt, report = values.patch_ha_values(own, more)
+    assert report["ha_values_changed"] and command_xml(rebuilt, TWIN_U).strip() == command_xml(own, TWIN_U).strip()
+    assert values.patch_ha_values(rebuilt, more)[0] == rebuilt
+
+
+def test_only_our_command_is_migrated_when_the_user_wrote_the_same_text():
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    old = earlier(patched, "binary_sensor.tor", "binary_sensor.tor=1")
+    twin = with_command(old, "binary_sensor.tor=1", "Mein Impuls", "VUIC9", TWIN_U)
+    rebuilt, report = values.patch_ha_values(twin, ENTRIES)
+    assert report["ha_values_changed"]
+    assert command_xml(rebuilt, TWIN_U) == command_xml(twin, TWIN_U)
+    assert analog(rebuilt, "binary_sensor.tor=\\v") == "true"
+    assert values.patch_ha_values(rebuilt, ENTRIES)[0] == rebuilt
+
+
+@pytest.mark.parametrize("key,check", [
+    ("binary_sensor.tor", "binary_sensor.tor=1"), ("binary_sensor.tor", "binary_sensor.tor=\\v"),
+    ("sensor.pool", "sensor.pool=1"), ("sensor.pool", "sensor.pool=\\v")])
+def test_earlier_command_recreated_by_config_is_still_migrated(key, check):
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    old = earlier(patched, key, check)
+    command = next(c for c in managed(old)[0].findall("C") if c.get("Check") == check)
+    for el in [command] + command.findall("Co"):
+        old = old.replace(el.get("U").encode(), el.get("U")[:8].encode() + b"-dead-beef-" + el.get("U")[-16:].encode())
+    rebuilt, report = values.patch_ha_values(old, ENTRIES)
+    assert report["ha_values_changed"] and len(managed(rebuilt)[1]) == 2
+    migrated = next(c for c in managed(rebuilt)[0].findall("C") if c.get("Check") == key + "=\\v")
+    assert "-dead-beef-" in migrated.get("U") and migrated.get("Analog") == "true"
+    assert values.patch_ha_values(rebuilt, ENTRIES)[0] == rebuilt
+
+
+@pytest.mark.parametrize("check", ["input_select.mode=2", "input_select.mode=1", "input_select.mode=\\v"])
+@pytest.mark.parametrize("digital", [False, True])
+@pytest.mark.parametrize("remove", [False, True])
+def test_key_with_only_a_command_of_the_user_gets_ours_added_once(check, digital, remove):
+    # The user made a pulse in Loxone Config before labelling the entity in HA.
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    own = with_command(patched, check, "Mein Impuls", "VUIC9", TWIN_U)
+    wish = ENTRIES + [{**NUMBER[0], "digital": digital}]
+    rebuilt, report = values.patch_ha_values(own, wish, remove=remove)
+    assert report["ha_values_changed"]
+    assert command_xml(rebuilt, TWIN_U) == command_xml(own, TWIN_U)
+    added = [c for c in managed(rebuilt)[0].findall("C") if c.get("Check") == "input_select.mode=\\v" and c.get("U") != TWIN_U]
+    assert [c.get("Analog") for c in added] == ["true"]
+    assert values.patch_ha_values(rebuilt, wish, remove=remove)[0] == rebuilt
+
+
+def test_pulse_keys_names_the_commands_earlier_releases_wrote():
+    assert values.pulse_keys(SINGLE) == set()
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    assert values.pulse_keys(patched) == set()
+    old = earlier(earlier(patched, "binary_sensor.tor", "binary_sensor.tor=1"), "sensor.pool", "sensor.pool=\\v")
+    assert values.pulse_keys(old) == {"binary_sensor.tor", "sensor.pool"}
+    # Pulses of the user are not ours, neither next to our command nor alone.
+    own = with_command(patched, "binary_sensor.tor=1", "Mein Impuls", "VUIC9", TWIN_U)
+    own = with_command(own, "light.flur=1", "Flur", "VUIC8", TWIN_U.replace("aaaaaaaa", "bbbbbbbb"))
+    assert values.pulse_keys(own) == set()
+    # The input is found by its title or short name too, once Config gave everything new UUIDs.
+    block = managed(old)[0]
+    recreated = old
+    for el in block.iter():
+        if el.get("U"):
+            recreated = recreated.replace(el.get("U").encode(), el.get("U")[:8].encode() + b"-dead-beef-" + el.get("U")[-16:].encode())
+    for renamed in (recreated, recreated.replace(values.TITLE.encode(), b"Werte aus HA"),
+                    recreated.replace(values.TITLE.encode(), b"HA Werte").replace(b'IName="HAV"', b'IName="VUI3"')):
+        assert values.pulse_keys(renamed) == {"binary_sensor.tor", "sensor.pool"}
+    # An input without commands is still ours.
+    assert values.pulse_keys(b'<C Type="Document" U="18f7cbc0-0000-0000-ffffa13734b4be2f">'
+                             b'<C Type="VirtualUdpIn" IName="HAV"/></C>') == set()
+    assert values.pulse_keys(PART_CL) == set()
+
+
+@pytest.mark.parametrize("check", ["Tor ein", "binary_sensor.anderes=\\v"])
+def test_our_command_with_a_new_recognition_of_the_user_is_not_added_twice(check):
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    edited = patched.replace(b'Check="binary_sensor.tor=\\v"', f'Check="{check}"'.encode())
+    assert edited != patched
+    assert values.patch_ha_values(edited, ENTRIES, remove=False)[0] == edited
+
+
+def test_without_removal_unlisted_commands_stay():
+    patched, _ = values.patch_ha_values(SINGLE, ENTRIES)
+    for fewer in (ENTRIES[:1], []):
+        same, report = values.patch_ha_values(patched, fewer, remove=False)
+        assert same == patched and report["ha_values_changed"] is False
+    # Another value is added: the unlisted ones are still there with name and UUID.
+    rebuilt, report = values.patch_ha_values(patched, MORE[2:], remove=False)
+    assert report["ha_values_changed"]
+    commands = managed(rebuilt)[1]
+    assert set(managed(patched)[1]) < set(commands) and len(commands) == 3
+    assert values.patch_ha_values(rebuilt, MORE[2:], remove=False)[0] == rebuilt
+    # The input of an earlier release is renamed without losing anything, also with an empty list.
+    older = patched.replace(f'Title="{values.TITLE}"'.encode(), b'Title="HA Werte"')
+    renamed, _ = values.patch_ha_values(older, [], remove=False)
+    assert managed(renamed)[0].get("Title") == values.TITLE and managed(renamed)[1] == managed(patched)[1]
+    removed, report = values.patch_ha_values(rebuilt, MORE[2:])
+    assert report["ha_values_changed"] and [c[2] for c in managed(removed)[1]] == ["sensor.neu=\\v"]
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_prepare_without_removal_returns_the_same_archive(gateway):
+    import test_gateway_udp
+    import test_udp_install
+    from test_udp_install import TARGET, program
+    raw = test_gateway_udp.archive(FULL, (PART_GW, PART_CL)) if gateway else test_udp_install.archive(SINGLE)
+    full, _ = program.prepare(raw, TARGET, set(), gateway=gateway, ha_values=MORE)
+    assert program.prepare(full, TARGET, set(), gateway=gateway, ha_values=ENTRIES, ha_values_remove=False)[0] == full
+    fewer, report = program.prepare(full, TARGET, set(), gateway=gateway, ha_values=ENTRIES)
+    assert report["ha_values_changed"] and len(managed(program.unpack(fewer, gateway)[1])[1]) == 2
+    assert program.prepare(fewer, TARGET, set(), gateway=gateway, ha_values=ENTRIES)[0] == fewer

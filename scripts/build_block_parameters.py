@@ -22,6 +22,14 @@ topology = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(topology)
 
 
+# Config fills these placeholders with its own language; HA gets a real unit or none.
+PLACEHOLDER_UNITS = {"$$STRING::DAYS$$": "d"}
+
+
+def _unit(value):
+    return PLACEHOLDER_UNITS.get(value) if value and value.startswith("$$") else value
+
+
 def _number(value):
     if value is None:
         return None
@@ -55,9 +63,10 @@ def build(techdoc_xml: bytes) -> dict:
                     number = _number(io.get(attr))
                     if number is not None:
                         entry[attr.lower()] = number
-                if io.get("Unit"):
-                    entry["unit"] = io.get("Unit")
-                params.append(entry)
+                if unit := _unit(io.get("Unit")):
+                    entry["unit"] = unit
+                if all(p["key"] != entry["key"] for p in params):  # MediaClient lists its volumes twice
+                    params.append(entry)
         if params:
             blocks[block_type] = {"name": block.get("Name"), "parameters": params}
     return blocks

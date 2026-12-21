@@ -66,7 +66,7 @@ class LoxoneText(LoxoneEntity, TextEntity):
         """Initialize the Loxone text."""
         self._icon = None
         self._assumed = False
-        self._native_value = ""
+        self._native_value = None
 
         self.type = "TextInput"
         self._attr_device_info = get_or_create_device(

@@ -333,5 +333,225 @@ class AreaMappingHATest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(entity.device_info.get("suggested_area"))
 
 
+
+BLOCK = "20fd118e-02ad-b{:03d}-ffffa13734b4be2f"
+CONNECTOR = "20fd118e-02ad-d{:03d}-00ffa13734b4be2f"
+
+
+@unittest.skipUnless(HAS_HA, "Run with the installed Home Assistant Python runtime")
+class RoomMappingWithParametersHATest(unittest.IsolatedAsyncioTestCase):
+    """Whole entry setup on real registries: blocks 0-1 have a control, block 2 is pure logic."""
+
+    async def asyncSetUp(self):
+        from homeassistant.helpers import frame, label_registry as lr, restore_state
+        from custom_components.loxone import helpers
+        self.directory = tempfile.TemporaryDirectory(prefix="loxone_room_parameters_test_")
+        self.hass = hass = HomeAssistant(self.directory.name)
+        hass.config_entries = ConfigEntries(hass, {})
+        await hass.config_entries.async_initialize()
+        frame.async_setup(hass)
+        dr.async_setup(hass)
+        await asyncio.gather(ar.async_load(hass), dr.async_load(hass), er.async_load(hass), lr.async_load(hass))
+        await restore_state.async_load(hass)
+        helpers.device_registry.clear()
+        self.living = ar.async_get(hass).async_create("My living room").id
+        self.kitchen = ar.async_get(hass).async_create("Kitchen").id
+        self.entry = ConfigEntry(version=4, minor_version=1, domain="loxone", title="Miniserver", data={}, options={
+            "host": "127.0.0.1", "port": 80, "username": "u", "password": "p", "udp_port": 0,
+            "auto_configure_udp": False, "auto_discovery": True}, source="user", unique_id=None,
+            discovery_keys={}, subentries_data=[])
+        hass.config_entries._entries[self.entry.entry_id] = self.entry
+        self.platforms = []
+
+    async def asyncTearDown(self):
+        await self.unload()
+        await self.hass.async_stop(force=True)
+        self.directory.cleanup()
+
+    async def load(self, area, parameters=True, program=True):
+        """One setup of the entry with the Loxone room mapped to ``area``."""
+        from datetime import timedelta
+        import importlib
+        import logging
+        from types import SimpleNamespace as NS
+        from homeassistant.helpers.entity_platform import EntityPlatform
+        from custom_components import loxone
+        from custom_components.loxone import topology
+        hass, entry = self.hass, self.entry
+        controls = {BLOCK.format(i): {
+            "uuidAction": BLOCK.format(i), "name": f"Presence {i}", "type": "PresenceDetector", "room": "room-1",
+            "cat": "", "states": {"active": f"20fd118e-02ad-c{i:03d}-0001a13734b4be2f"}} for i in range(2)}
+        structure = {"msInfo": {"serialNr": "SER"}, "softwareVersion": [17, 3], "controls": controls,
+                     "rooms": {"room-1": {"name": "Living"}}, "cats": {}}
+        blocks = "".join(
+            f'<C Type="AutoJalousie" V="178" U="{BLOCK.format(i)}" Title="Presence {i}">'
+            + (f'<Co K="TimeEnd" Def="75" U="{CONNECTOR.format(i)}"/>' if parameters else "")
+            + f'<IoData Visu="{"true" if i < 2 else "false"}" Pr="room-1"/></C>' for i in range(3))
+        xml = ('<C Type="Document" U="18f7cbc0-0000-0000-ffffa13734b4be2f"><C Type="LoxLIVE" U="x" Title="MS"/>'
+               f'<C Type="Program" U="p"><C Type="Page" U="pg">{blocks}</C></C></C>').encode()
+
+        async def listen(callback):
+            await asyncio.sleep(3600)
+        api = NS(connection=None, is_connected=False, authentication_state="accepted",
+                 start_listening=listen, close=AsyncMock())
+        miniserver = NS(lox_config=NS(json=structure), serial="SER", listeners=[], miniserver_type=2,
+                        async_signal_new_device=lambda kind: "new_" + str(kind))
+        coordinator = NS(config_entry=entry, api=api, applied_options=dict(entry.options), miniserver=miniserver,
+                         async_config_entry_first_refresh=AsyncMock(), async_cleanup=AsyncMock())
+
+        async def forward(entry, names):
+            async def one(name):
+                platform = EntityPlatform(
+                    hass=hass, logger=logging.getLogger(__name__), domain=str(name), platform_name="loxone",
+                    platform=importlib.import_module(f"custom_components.loxone.{name}"),
+                    scan_interval=timedelta(hours=1), entity_namespace=None)
+                platform.async_load_translations = AsyncMock()
+                self.platforms.append(platform)
+                hass.data.setdefault("entity_platform", {}).setdefault("loxone", []).append(platform)
+                await platform.async_setup_entry(entry)
+            await asyncio.gather(*(one(name) for name in names))
+        hass.config_entries.async_forward_entry_setups = forward
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "room_area_mapping": {"room-1": area}})
+        with patch.object(loxone, "LoxoneCoordinator", lambda *a: coordinator), \
+                patch.object(topology, "async_fetch_program", AsyncMock(return_value=xml if program else None)), \
+                patch.object(topology, "async_fetch_values", AsyncMock(return_value={})), \
+                patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", lambda hass: None), \
+                patch.object(loxone, "async_load_platform", AsyncMock()), \
+                patch("custom_components.loxone.registry_cleanup.async_cleanup_registry", AsyncMock()):
+            result = await loxone.async_setup_entry(hass, entry)
+        self.assertTrue(result)
+        await self.settle()
+
+    async def settle(self):
+        for _ in range(10):  # the mapping also runs after registry events
+            await asyncio.sleep(0.01)
+
+    async def unload(self):
+        from custom_components.loxone import helpers
+        from custom_components.loxone.ha_values import async_unload_values
+        for platform in self.platforms:
+            await platform.async_destroy()
+        self.platforms = []
+        coordinator = self.hass.data.get("loxone", {}).pop(self.entry.entry_id, None)
+        if hasattr(coordinator, "_listening_task"):
+            coordinator._listening_task.cancel()
+        for hook in self.entry._on_unload or []:
+            closing = hook()
+            if asyncio.iscoroutine(closing):
+                await closing
+        self.entry._on_unload = None
+        async_unload_values(self.hass, self.entry)
+        helpers.release(self.entry.entry_id)
+
+    def device(self, i):
+        from custom_components.loxone.registry_compat import registry_entries
+        return next((d for d in registry_entries(dr.async_get(self.hass).devices)
+                     if ("loxone", BLOCK.format(i)) in d.identifiers), None)
+
+    def areas(self):
+        return [self.device(i).area_id if self.device(i) else None for i in range(3)]
+
+    def own_areas(self):
+        return {e.entity_id: e.area_id for e in er.async_entries_for_config_entry(
+            er.async_get(self.hass), self.entry.entry_id) if e.area_id}
+
+    def store(self):
+        from homeassistant.helpers.storage import Store
+        return Store(self.hass, 1, f"loxone.area_mapping.{self.entry.entry_id}")
+
+    def entity(self, domain, unique_id):
+        registry = er.async_get(self.hass)
+        return registry.async_get(registry.async_get_entity_id(domain, "loxone", unique_id))
+
+    async def test_room_can_be_mapped_to_another_area_after_the_update_added_parameters(self):
+        await self.load(self.living, parameters=False)
+        self.assertEqual(self.areas(), [self.living, self.living, None])
+        await self.unload()
+        await self.load(self.living)
+        self.assertEqual(self.areas(), [self.living] * 3)
+        await self.unload()
+        await self.load(self.kitchen)
+        self.assertEqual(self.areas(), [self.kitchen] * 3)
+        self.assertEqual(self.own_areas(), {})
+        self.assertEqual((await self.store().async_load())["overridden_entities"], [])
+
+    async def test_new_installation_gets_its_areas_and_no_second_room_area(self):
+        await self.load(self.living)
+        self.assertEqual(self.areas(), [self.living] * 3)
+        self.assertEqual({a.name for a in ar.async_get(self.hass).async_list_areas()}, {"My living room", "Kitchen"})
+
+    async def test_mapping_change_works_while_the_program_download_fails(self):
+        await self.load(self.living)
+        await self.unload()
+        await self.load(self.kitchen, program=False)
+        self.assertEqual(self.areas()[:2], [self.kitchen] * 2)
+        self.assertEqual(self.own_areas(), {})
+
+    async def test_manual_device_area_survives_a_mapping_change(self):
+        await self.load(self.living)
+        bath = ar.async_get(self.hass).async_create("Bath").id
+        dr.async_get(self.hass).async_update_device(self.device(0).id, area_id=bath)
+        await self.settle()
+        await self.unload()
+        await self.load(self.kitchen)
+        self.assertEqual(self.areas(), [bath, self.kitchen, self.kitchen])
+
+    async def test_new_installation_damaged_by_1_8_5_heals(self):
+        await self.load(self.living)
+        await self.unload()
+        # What 1.8.5 left: no area on control devices, a second area for logic blocks, false overrides.
+        devices = dr.async_get(self.hass)
+        second = ar.async_get(self.hass).async_create("Living").id
+        for i, area in enumerate((None, None, second)):
+            devices.async_update_device(self.device(i).id, area_id=area)
+        await self.store().async_save({
+            "devices": {}, "entities": {}, "overridden_devices": [],
+            "overridden_entities": [self.entity("binary_sensor", BLOCK.format(i)).id for i in range(2)]})
+        await self.load(self.living)
+        self.assertEqual(self.areas(), [self.living] * 3)
+        stored = await self.store().async_load()
+        self.assertEqual((stored["overridden_devices"], stored["overridden_entities"]), ([], []))
+        await self.unload()
+        await self.load(self.kitchen)
+        self.assertEqual(self.areas(), [self.kitchen] * 3)
+
+    async def test_mapping_change_interrupted_in_1_8_5_heals(self):
+        await self.load(self.living)
+        await self.unload()
+        # Setup stopped after moving one device: registry ahead of the store, the others in the old area.
+        dr.async_get(self.hass).async_update_device(self.device(1).id, area_id=self.kitchen)
+        await self.store().async_save({"devices": {self.device(i).id: self.living for i in range(2)}, "entities": {},
+                                       "overridden_devices": [], "overridden_entities": []})
+        await self.load(self.kitchen)
+        self.assertEqual(self.areas()[:2], [self.kitchen] * 2)
+        await self.unload()
+        await self.load(self.living)
+        self.assertEqual(self.areas()[:2], [self.living] * 2)
+
+    async def test_refused_area_is_logged_once_and_setup_continues(self):
+        registry = er.async_get(self.hass)
+        await self.load(self.living)
+        await self.unload()
+        # A second room on the same device: areas go to the entities, and HA refuses the nameless one.
+        update = dr.async_get(self.hass).async_update_device
+        update(self.device(0).id, area_id=None)
+        await self.store().async_save({"parameter_rooms": True})
+        from custom_components.loxone import area_mapping
+        original = area_mapping.room_index
+
+        def two_rooms(config):
+            return {**original(config), "other-room": "room-2"}
+        other = registry.async_get_or_create("sensor", "loxone", "other-room", config_entry=self.entry,
+                                             device_id=self.device(0).id, original_name="Other")
+        with patch.object(area_mapping, "room_index", two_rooms), \
+                self.assertLogs("custom_components.loxone.area_mapping", "WARNING") as logs:
+            await self.load(self.living)
+            registry.async_update_entity(other.entity_id, icon="mdi:door")
+            await self.settle()
+        self.assertEqual(len([r for r in logs.records if "binary_sensor" in r.getMessage()]), 1)
+        self.assertEqual(self.areas()[1:], [self.living] * 2)
+        self.assertEqual((await self.store().async_load())["overridden_entities"], [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

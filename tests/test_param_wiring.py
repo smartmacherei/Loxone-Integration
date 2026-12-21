@@ -186,3 +186,118 @@ def test_value_goes_out_before_the_trigger_edge():
     for _, func, args in sorted(later, key=lambda item: item[0]):
         func(*args)
     assert sender.socket.sent == [f"{KEY}=90", f"{KEY}.set=1", f"{KEY}.set=0"]
+
+
+def our_objects(xml):
+    return [el for el in ET.fromstring(xml).iter("C") if el.get("Type") in {"AMemory", "InputRef"}]
+
+
+def test_without_removal_unwanted_wiring_stays():
+    once, _ = patch(SINGLE, [ENTRY])
+    same, report = wiring.patch_parameter_wiring(once, [], remove=False)
+    assert same == once and report["param_wired"] == 0
+    # Wanted wiring is still completed.
+    damaged = without(once, "AMemory")
+    xml, report = wiring.patch_parameter_wiring(damaged, values.program_entries([ENTRY]), remove=False)
+    assert report["param_wired"] == 1
+    assert_wired_to(xml, KEY)
+
+
+def test_prepare_without_removal_keeps_a_wired_parameter():
+    from test_udp_install import TARGET, archive, program
+    wired, _ = program.prepare(archive(SINGLE), TARGET, set(), ha_values=values.program_entries([ENTRY]))
+    assert program.prepare(wired, TARGET, set(), ha_values=[], ha_values_remove=False)[0] == wired
+    removed, _ = program.prepare(wired, TARGET, set(), ha_values=[])
+    assert not our_objects(program.unpack(removed)[1])
+    assert program.prepare(removed, TARGET, set(), ha_values=[])[0] == removed
+
+
+def without_block(xml):
+    """What Config leaves after the user deleted only the block: memory and references stay."""
+    root = ET.fromstring(xml)
+    page = next(el for el in root.iter("C") if el.get("Type") == "Page")
+    page.remove(next(el for el in page if el.get("U") == BLOCK))
+    return ET.tostring(root, encoding="utf-8")
+
+
+def test_deleted_block_leaves_no_orphans():
+    once, _ = patch(SINGLE, [ENTRY])
+    deleted = without_block(once)
+    assert len(our_objects(deleted)) == 3
+    cleaned, _ = patch(deleted, [])
+    assert not our_objects(cleaned) and b"VirtualUdpIn" not in cleaned
+    assert patch(cleaned, [])[0] == cleaned
+    # Without the memory nothing proves that the references are ours: they stay.
+    alone = without(deleted, "AMemory")
+    assert len(our_objects(alone)) == 2 and wiring.patch_parameter_wiring(alone, [])[0] == alone
+    # A check that may not remove, or one whose list still holds the parameter, leaves them.
+    assert wiring.patch_parameter_wiring(deleted, [], remove=False)[0] == deleted
+    assert patch(deleted, [ENTRY])[0] == deleted
+
+
+def test_deleted_block_cleanup_leaves_the_wiring_of_other_parameters():
+    other = "18f7cbc0-0000-0021-00ffa13734b4be2f"
+    second = (f'<C Type="AutoJalousie" V="178" U="18f7cbc0-0000-0020-ffffa13734b4be2f" Title="Zweite" Px="5952" '
+              f'Py="4000"><Co K="TimeEnd" Def="60" U="{other}" /></C>').encode()
+    both = SINGLE.replace(b"</C></C>", b"</C>" + second + b"</C>", 1)
+    entries = [ENTRY, {**ENTRY, "key": "number.zweite", "entity_id": "number.zweite", "target": other}]
+    deleted = without_block(patch(both, entries)[0])
+    assert len(our_objects(deleted)) == 6
+    cleaned, report = patch(deleted, entries[1:])
+    i = params.ids("18f7cbc0-0000-0000-ffffa13734b4be2f", other)
+    assert report["param_wired"] == 1
+    assert {el.get("U") for el in our_objects(cleaned)} == {i["memory"], i["value_ref"], i["set_ref"]}
+
+
+def test_deleted_block_cleanup_touches_only_unused_objects_of_ours():
+    once, _ = patch(SINGLE, [ENTRY])
+    deleted = without_block(once)
+    # The user feeds another block from our memory: it is in use.
+    memory = params.ids("18f7cbc0-0000-0000-ffffa13734b4be2f", TIME_END)["memory_AQ"]
+    used = deleted.replace(
+        b'Title="Customer logic">', b'Title="Customer logic"><C Type="Monoflop" V="178" '
+        b'U="18f7cbc0-0000-0030-ffffa13734b4be2f"><Co K="I" U="18f7cbc0-0000-0031-00ffa13734b4be2f"><In Input="'
+        + memory.encode() + b'"/></Co></C>', 1)
+    assert used != deleted
+    assert wiring.patch_parameter_wiring(used, [])[0] == used
+    # A memory Config numbered itself is the user's, even with our title, e.g. a copy of ours.
+    copy = (f'<C Type="AMemory" V="178" U="18f7cbc0-0000-5040-ffffa13734b4be2f" Title="{wiring.TITLE}">'
+            '<Co K="Input" U="18f7cbc0-0000-5041-00ffa13734b4be2f"/>'
+            '<Co K="AQ" U="18f7cbc0-0000-5042-04ffa13734b4be2f"/></C>').encode()
+    copied = SINGLE.replace(b'Title="Customer logic">', b'Title="Customer logic">' + copy, 1)
+    assert copied != SINGLE and wiring.patch_parameter_wiring(copied, [])[0] == copied
+
+
+def test_unwired_references_config_numbered_itself_are_never_removed():
+    # Config gives a reference connector UUIDs with a tail of its own, and by chance the
+    # third group starts with a 5 like in our uuid5 values.
+    def ref(n, tail):
+        connectors = "".join(f'<Co K="{k}" U="18f7cbc0-0{n}0{i}-5a7c-{i:02d}ff{tail}"/>' for i, k in enumerate(("AI", "I", "AQ", "Q")))
+        return (f'<C Type="InputRef" V="178" U="18f7cbc0-0{n}09-5a7c-ffffa13734b4be2f" Title="Fenster" '
+                f'Ref="{BLOCK}" Analog="true">{connectors}</C>')
+
+    def on_page(content):
+        changed = SINGLE.replace(b'Title="Customer logic">', b'Title="Customer logic">' + content.encode(), 1)
+        assert changed != SINGLE
+        return changed
+    unwired = on_page(ref(1, "9d3f61c02b7e") + ref(2, "4b18ee7052aa"))
+    assert wiring.patch_parameter_wiring(unwired, [])[0] == unwired
+    # Not even next to a memory with our title that something else feeds.
+    memory = (f'<C Type="AMemory" V="178" U="18f7cbc0-0309-5a7c-ffffa13734b4be2f" Title="{wiring.TITLE}">'
+              f'<Co K="Input" U="18f7cbc0-0300-5a7c-00ff9d3f61c02b7e"><In Input="{TIME_END}"/></Co>'
+              '<Co K="Trigger" U="18f7cbc0-0301-5a7c-01ff9d3f61c02b7e"/>'
+              '<Co K="AQ" U="18f7cbc0-0304-5a7c-04ff9d3f61c02b7e"/></C>')
+    fed_elsewhere = on_page(ref(1, "9d3f61c02b7e") + memory)
+    assert wiring.patch_parameter_wiring(fed_elsewhere, [])[0] == fed_elsewhere
+
+
+def test_digital_twin_of_the_user_does_not_take_over_the_wiring():
+    once, _ = patch(SINGLE, [ENTRY])
+    root = ET.fromstring(once)
+    block = next(el for el in root.iter("C") if el.get("Type") == "VirtualUdpIn")
+    own = ET.SubElement(block, "C", Type="VirtualUdpInCmd", IName="VUIC9", V="178", Check=KEY + "=\\v",
+                        U="aaaaaaaa-0000-0000-ffffa13734b4be2f", Title="Eigener")
+    ET.SubElement(own, "Co", K="AQ", U="aaaaaaaa-0000-0001-00ffa13734b4be2f")
+    ET.SubElement(own, "Co", K="Q", U="aaaaaaaa-0000-0001-01ffa13734b4be2f")
+    twin = ET.tostring(root)
+    assert patch(twin, [ENTRY])[0] == twin

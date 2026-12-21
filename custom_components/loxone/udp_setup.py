@@ -24,10 +24,9 @@ GATEWAY_SIGNALS_PER_MINISERVER = 5
 CONNECTION_RELOAD = DOMAIN + "_connection_reload"
 
 
-def mark_connection_reload(hass):
-    """The next load follows a lost connection. The reload service reloads every entry."""
-    hass.data.setdefault(CONNECTION_RELOAD, set()).update(
-        entry.entry_id for entry in hass.config_entries.async_entries(DOMAIN))
+def mark_connection_reload(hass, entry_id):
+    """The next load of this entry follows a lost connection."""
+    hass.data.setdefault(CONNECTION_RELOAD, set()).add(entry_id)
 
 
 def take_connection_reload(hass, entry_id):
@@ -55,6 +54,8 @@ class UdpSetup:
         self.gateway_beta = bool(options.get("udp_gateway_beta", False))
         # Weg 3: wish list for the HA -> Loxone input, set from the stored list at load and by the apply button.
         self.ha_values = None
+        # Only once the user has pressed the apply button may a check take values out of the program.
+        self.ha_values_remove = False
         self.configured_callbacks = []
         self.stop = threading.Event()
         self.task = None
@@ -135,7 +136,7 @@ class UdpSetup:
         try:
             result = await self.hass.async_add_executor_job(
                 install, self.client, self.directory, self.port, self.select, self.stop, progress,
-                self.gateway_beta, self.ha_values, allow_upload,
+                self.gateway_beta, self.ha_values, allow_upload, self.ha_values_remove,
             )
             active = False
             self.status.update(result)

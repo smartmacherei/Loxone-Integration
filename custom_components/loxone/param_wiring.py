@@ -75,6 +75,52 @@ def _remove(text, i, present) -> str:
     return text
 
 
+def _created_tail(el, doc_id: str) -> str | None:
+    """What all connector UUIDs of one parameter's objects end in, ``None`` if ``el`` is not one.
+
+    Our UUIDs are uuid5 values (see block_parameters.ids) whose tail comes from the parameter.
+    Config also gives objects connector tails of their own, so a tail alone proves nothing:
+    ours is the group in which our memory and its references share one.
+    """
+    head = r"[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-"
+    if not re.fullmatch(head + re.escape(doc_id[-16:].lower()), el.get("U", "").lower()):
+        return None
+    found = [re.fullmatch(head + r"0[0-4]ff([0-9a-f]{12})", co.get("U", "").lower()) for co in el.findall("Co")]
+    tails = {match and match[1] for match in found}
+    return tails.pop() if len(tails) == 1 and doc_id[-12:].lower() not in tails else None
+
+
+def _orphans(root, objects, doc_id, known) -> list[str]:
+    """UUIDs of our objects whose parameter connector is not in ``known``: its block was deleted.
+
+    Only a memory with our title together with the references that feed both its inputs. A
+    reference without that memory may be the user's, and what the user wired on is in use.
+    """
+    groups = {}
+    for el in objects.values():
+        if el.get("Type") == "InputRef" or (el.get("Type") == "AMemory" and el.get("Title") == TITLE):
+            tail = _created_tail(el, doc_id)
+            if tail:
+                groups.setdefault(tail, []).append(el)
+    if not groups:
+        return []
+    in_use = {u.lower() for connector_id in known for u in object_ids(doc_id, connector_id).values()}
+    result = []
+    for group in groups.values():
+        refs = {co.get("U").lower() for el in group if el.get("Type") == "InputRef" for co in el.findall("Co")}
+        memory = next((el for el in group if el.get("Type") == "AMemory"), None)
+        if memory is None or any(el.get("U").lower() in in_use for el in group):
+            continue
+        fed = [[link.get("Input", "").lower() for link in memory.findall(f"Co[@K='{k}']/In")] for k in ("Input", "Trigger")]
+        if not all(links and refs.issuperset(links) for links in fed):
+            continue
+        outputs = {co.get("U").lower() for el in group for co in el.findall("Co")}
+        own_links = {link for el in group for link in el.iter("In")}
+        if not any(link.get("Input", "").lower() in outputs and link not in own_links for link in root.iter("In")):
+            result += [el.get("U") for el in group]
+    return result
+
+
 def _rewrite_connector(text: str, block_id: str, connector_id: str, source: str | None) -> str:
     """Replace one connector of a block: fed by ``source``, or unconnected for ``None``."""
     start, end = _span(text, block_id)
@@ -90,10 +136,11 @@ def _rewrite_connector(text: str, block_id: str, connector_id: str, source: str 
     return text[:co_start] + new + text[co_end:]
 
 
-def patch_parameter_wiring(xml: bytes, entries) -> tuple[bytes, dict]:
+def patch_parameter_wiring(xml: bytes, entries, remove: bool = True) -> tuple[bytes, dict]:
     """Wire every entry with a ``target`` connector; unwire parameters no longer wanted.
 
-    Runs after ``patch_ha_values``, so the value and set commands exist.
+    Runs after ``patch_ha_values``, so the value and set commands exist. ``remove=False``
+    leaves wiring that is no longer wanted alone, also what a deleted block left behind.
     """
     root = ET.fromstring(xml)
     doc_id = document_id(root)
@@ -101,7 +148,9 @@ def patch_parameter_wiring(xml: bytes, entries) -> tuple[bytes, dict]:
     objects = {el.get("U", "").lower(): el for el in root.iter("C")}
     parent = {c: p for p in root.iter() for c in p}
     connectors = {co.get("U", "").lower(): co for co in root.iter("Co") if co.get("U")}
-    commands = {el.get("Check"): el for el in objects.values() if el.get("Type") == "VirtualUdpInCmd"}
+    # Analog only: a digital command of the user can have the same text and carries no value.
+    commands = {el.get("Check"): el for el in objects.values()
+                if el.get("Type") == "VirtualUdpInCmd" and el.get("Analog") == "true"}
     wanted = {e["target"].lower(): e for e in entries if e.get("target")}
     single = len([el for el in objects.values() if el.get("Type") == "Program"]) == 1
     text = xml.decode("utf-8")
@@ -115,7 +164,7 @@ def patch_parameter_wiring(xml: bytes, entries) -> tuple[bytes, dict]:
         return None
 
     candidates = {u for u, el in objects.items() if el.get("Type") in {"AMemory", "InputRef"}}
-    for connector_id, connector in connectors.items():
+    for connector_id, connector in connectors.items() if remove else ():
         if connector_id in wanted and single:
             continue
         fed = wired_by_us(doc_id, connector)
@@ -128,6 +177,10 @@ def patch_parameter_wiring(xml: bytes, entries) -> tuple[bytes, dict]:
         if fed:
             text = _rewrite_connector(text, parent[connector].get("U"), connector.get("U"), None)
         text = _remove(text, mine, objects)
+        changed = True
+    for object_id in _orphans(root, objects, doc_id, {*connectors, *wanted}) if remove else ():
+        start, end = _span(text, object_id)
+        text = text[:start] + text[end:]
         changed = True
 
     if not single:

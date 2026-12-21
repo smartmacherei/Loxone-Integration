@@ -1,8 +1,10 @@
 """Offline project integrity and transaction failure tests; no Miniserver writes."""
 import base64
+import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -263,9 +265,6 @@ def test_backup_contains_complete_archive_and_openable_project(tmp_path):
     assert json.loads(path.with_suffix(".json").read_text())["sha256"] == program.digest(raw)
     assert (tmp_path / "RESTORE.txt").is_file()
     assert program.backup(str(tmp_path), "sps_original.zip", raw) == str(path)
-    path.write_bytes(b"corrupted backup")
-    with pytest.raises(OSError, match="read-back"):
-        program.backup(str(tmp_path), "sps_original.zip", raw)
 
 
 class FakeFTP:
@@ -471,11 +470,17 @@ def test_new_program_without_legacy_logger_gets_references():
     assert program.prepare(changed, TARGET, {U})[0] == changed
 
 
-def test_corrupt_project_copy_blocks_upload(tmp_path):
+@pytest.mark.parametrize("suffix,message", [(".zip", "read-back"), (".Loxone", "project backup"), (".json", "metadata")])
+def test_backup_that_cannot_be_read_back_blocks_upload(tmp_path, monkeypatch, suffix, message):
     client = FakeClient(tmp_path)
-    path = Path(program.backup(str(tmp_path), "source.zip", client.raw))
-    path.with_suffix(".Loxone").write_bytes(b"corrupt project")
-    with pytest.raises(OSError, match="project backup"):
+    replace = os.replace
+
+    def bad_disk(source, target):
+        replace(source, target)
+        if Path(target).suffix == suffix:
+            Path(target).write_bytes(b"corrupt")
+    monkeypatch.setattr(program.os, "replace", bad_disk)
+    with pytest.raises(OSError, match=message):
         run(client)
     assert client.events == []
 
@@ -599,3 +604,39 @@ def test_blocked_retry_restores_original_error_from_disk(tmp_path):
     assert result["error"] == original_error
     assert result["backup_verified"] is True
     assert restarted.events == []
+
+
+@pytest.mark.parametrize("position", range(4), ids=["zip", "project", "instructions", "metadata"])
+def test_full_disk_during_the_backup_does_not_block_the_next_check(tmp_path, monkeypatch, position):
+    client = FakeClient(tmp_path)
+    calls = []
+
+    def full_disk(descriptor):
+        calls.append(descriptor)
+        if len(calls) == position + 1:
+            os.ftruncate(descriptor, 10)
+            raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(program.os, "fsync", full_disk)
+    with pytest.raises(OSError) as caught:
+        run(client)
+    assert caught.value.udp_failure["code"] == "BACKUP_WRITE_NO_SPACE"
+    assert client.events == [] and not list(tmp_path.glob("*.tmp"))
+    assert all(path.stat().st_size > 10 for path in tmp_path.iterdir())
+    monkeypatch.undo()
+    assert run(client)["state"] == "restarting"
+    assert next(tmp_path.glob("*.zip")).read_bytes() == client.raw
+
+
+@pytest.mark.parametrize("suffix", [".zip", ".Loxone", ".json"])
+def test_truncated_backup_of_an_earlier_release_is_repaired(tmp_path, suffix):
+    client = FakeClient(tmp_path)
+    path = Path(program.backup(str(tmp_path), "source.zip", client.raw)).with_suffix(suffix)
+    complete = path.read_bytes()
+    path.write_bytes(complete[:10])
+    assert run(client)["state"] == "restarting"
+    if suffix == ".json":
+        assert json.loads(path.read_text())["sha256"] == program.digest(client.raw)
+    else:
+        assert path.read_bytes() == complete
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
