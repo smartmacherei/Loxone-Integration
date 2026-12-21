@@ -4,7 +4,7 @@ Alle nennenswerten Änderungen an dieser Integration.
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
-## [Unveröffentlicht]
+## [1.8.6b1] - 2026-12-21 (Vorabversion)
 
 Fehler aus einer vollständigen Prüfung von 1.8.5. Alles offline mit Home Assistant 2026.11.2
 getestet, nichts davon an einem Miniserver.
@@ -78,8 +78,8 @@ Geräte:
 - Geändert: Schalter zeigen den Zustand, den der Miniserver meldet, nicht mehr sofort den gesendeten.
   Entdeckte Klemmen zeigen ihn weiter sofort.
 - Behoben: `climate.set_temperature` beachtet `hvac_mode`, und direkt nach einem Moduswechsel (Szene)
-  gilt die Temperatur für den neuen Modus. Am Raumregler V2 ändert sie bei laufender manueller Übersteuerung die
-  Übersteuerung statt der Komforttemperatur.
+  gilt die Temperatur für den neuen Modus. Am Raumregler V2 ändert sie bei laufender manueller
+  Übersteuerung die Übersteuerung statt der Komforttemperatur.
 - Geändert: Am alten Raumregler lässt sich eine Temperatur, die relativ zur Komforttemperatur festgelegt
   ist, nicht mehr mit einem festen Wert überschreiben; HA zeigt eine Fehlermeldung.
 - Behoben: Eine Szene mit Stimmung und Helligkeit sendet beides. Helligkeit 1 schaltet einen Dimmer nicht
