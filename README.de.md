@@ -79,8 +79,10 @@ prüft aber keine Schreibrechte.
 
 ![Gerätekarte der Integration mit den beiden Knöpfen](docs/screenshots/1.7.0/integration-card-de.png)
 
-Die Gerätekarte der Integration findest du unter **Einstellungen → Geräte & Dienste → Loxone →
-Gerät „Loxone (smartmacherei)“**. Dort sind alle drei Wege sichtbar (Darstellung der Karte in
+Die Gerätekarte der Integration ist die Geräteseite deines Miniservers: **Einstellungen → Geräte &
+Dienste → Loxone → Gerät mit dem Namen deines Miniservers** (so, wie er in Loxone Config heißt; im
+Bild „Loxone (smartmacherei)“). Die Kachel „Loxone“ in der Integrationsübersicht zeigt die Karte
+noch nicht, erst die Geräteseite. Dort sind alle drei Wege sichtbar (Darstellung der Karte in
 Version 1.7.0):
 
 | Element | Was es tut |
